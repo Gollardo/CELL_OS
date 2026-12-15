@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+active() { awk -v dev="$1" '$1 == dev {found=1} END {exit !found}' /proc/swaps; }
+enable_swap() {
+    dev=$1 priority=$2
+    active "$dev" && return 0
+    mkswap "$dev" >/dev/null
+    swapon -p "$priority" "$dev"
+}
+modprobe ps3vram
+[ -b /dev/ps3vram ] && [ -r /sys/class/block/ps3vram/dev ]
+enable_swap /dev/ps3vram 200
+[ -b /dev/zram0 ] && [ -e /sys/class/block/zram0/disksize ]
+if [ "$(cat /sys/class/block/zram0/disksize)" = 0 ]; then
+    echo 134217728 > /sys/class/block/zram0/disksize
+fi
+enable_swap /dev/zram0 100

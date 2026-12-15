@@ -1,0 +1,5 @@
+[Match]
+Driver=ps3_gelic_driver gelic_net
+Type=ether
+[Network]
+DHCP=ipv4

@@ -1,0 +1,14 @@
+Subject: linux-user/ppc: match 970 dcbz size to guest auxv
+
+--- a/target/ppc/cpu_init.c
++++ b/target/ppc/cpu_init.c
+@@ -5079,7 +5079,8 @@
+ 
+ #if defined(TARGET_PPC64)
+ #if defined(CONFIG_USER_ONLY)
+-#define POWERPC970_HID5_INIT 0x00000080
++/* Match the 128-byte AT_DCACHEBSIZE advertised to Linux userland. */
++#define POWERPC970_HID5_INIT 0x00000000
+ #else
+ #define POWERPC970_HID5_INIT 0x00000000
+ #endif

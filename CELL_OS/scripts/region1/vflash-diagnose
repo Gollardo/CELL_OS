@@ -1,0 +1,55 @@
+#!/bin/busybox sh
+# Extra physical reads after a failed whole-extent comparison. Writes only to initramfs RAM.
+set -eu
+device=$1
+reference=$2
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+read_group() {
+    dd if="$device" of="$scratch/$1" bs="$2" skip="$offset" count="$3" \
+        iflag=direct,skip_bytes status=none &&
+        [ "$(wc -c < "$scratch/$1")" -eq 1048576 ]
+}
+digest() {
+    result=$(sha256sum "$1") || return 1
+    printf '%s\n' "${result%% *}"
+}
+
+index=0
+bad=0
+echo 'VFLASH: rereading 256 groups from the whole HDD; please wait.'
+{
+    read -r pin
+    while read -r expected pieces; do
+        [ "$index" -lt 256 ] || exit 1
+        offset=$((4096 + index * 1048576))
+        read_group group 1048576 1 || { echo "VFLASH group $index: read failed"; exit 1; }
+        got=$(digest "$scratch/group") || exit 1
+        if [ "$got" != "$expected" ]; then
+            bad=$((bad + 1))
+            if [ "$bad" -le 3 ]; then
+                first=$((offset / 512))
+                read_group repeat 4096 256 || { echo "VFLASH group $index: small reads failed"; exit 1; }
+                again=$(digest "$scratch/repeat") || exit 1
+                if [ "$again" = "$expected" ]; then status='matches Mac'
+                elif [ "$again" = "$got" ]; then status='same differing data'
+                else status='different on reread'; fi
+                echo "VFLASH group $index, physical LBA $first; 4 KiB reads: $status"
+                part=0
+                different=
+                for part_hash in $pieces; do
+                    dd if="$scratch/group" of="$scratch/piece" bs=65536 skip="$part" count=1 status=none
+                    observed=$(digest "$scratch/piece") || exit 1
+                    if [ "$observed" != "$part_hash" ]; then different="$different $((first + part * 128))"; fi
+                    part=$((part + 1))
+                done
+                [ "$part" -eq 16 ] || exit 1
+                echo "Differing 64 KiB pieces start at physical LBAs:$different"
+            fi
+        fi
+        index=$((index + 1))
+    done
+} < "$reference"
+[ "$index" -eq 256 ] || { echo 'Incomplete VFLASH reference table'; exit 1; }
+echo "VFLASH diagnostic: $bad / 256 groups differ. Write gate remains closed."

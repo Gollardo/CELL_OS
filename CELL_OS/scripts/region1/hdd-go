@@ -1,0 +1,11 @@
+#!/bin/sh
+# One-time launch from the local Petitboot shell, using the existing USB kernel.
+set -eu
+[ -t 0 ] && [ -t 1 ] && [ -z "${SSH_CONNECTION:-}" ] || exit 1
+cd "$(dirname "$0")"
+sha256sum -c SHA256SUMS || exit 1
+kernel=../boot/r1-full-zImage
+ramdisk=install.gz
+mode=hdd-install
+window=0
+full=' ps3disk.region1_full=1'

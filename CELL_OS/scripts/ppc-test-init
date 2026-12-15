@@ -1,0 +1,15 @@
+#!/bin/busybox sh
+BB=/bin/busybox
+trap '$BB sync; $BB poweroff -f' EXIT
+set -eu
+$BB mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+$BB mkdir -p /dev/pts /run
+$BB mount -t proc proc /proc
+$BB mount -t sysfs sysfs /sys
+$BB mount -t devpts devpts /dev/pts
+$BB mount -t tmpfs -o mode=0755 tmpfs /run
+$BB hostname cell-ai-01
+$BB cat /proc/cpuinfo
+/ssh-loopback
+echo CELL-SSH-VERIFIED

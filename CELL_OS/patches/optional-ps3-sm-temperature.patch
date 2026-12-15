@@ -1,0 +1,192 @@
+--- a/drivers/ps3/ps3-sys-manager.c
++++ b/drivers/ps3/ps3-sys-manager.c
+@@ -8,0 +9,4 @@
++#include <linux/completion.h>
++#include <linux/hwmon.h>
++#include <linux/jiffies.h>
++#include <linux/mutex.h>
+@@ -19,0 +24 @@
++#include "ps3-sm-temperature.h"
+@@ -223,0 +229,167 @@
++
++/*
++ * Optional temperature-only client. Never register another reader on port 2.
++ * There is one PS3 System Manager. The hwmon callbacks may sleep, while the
++ * normal message dispatcher must stay available for power / thermal events.
++ */
++static bool sm_temperature;
++module_param_named(temperature, sm_temperature, bool, 0600);
++MODULE_PARM_DESC(temperature, "Allow on-demand Cell/RSX temperature reads (default off)");
++
++static DEFINE_MUTEX(sm_temp_io);
++static DEFINE_SPINLOCK(sm_temp_lock);
++static DECLARE_COMPLETION(sm_temp_done);
++static struct {
++	bool stopped;
++	bool failed;
++	u32 sequence;
++	u32 pending;
++	unsigned int zone;
++	int result;
++	long value;
++	unsigned long expires[2];
++	long cache[2];
++	u8 request[CELL_SM_TEMP_REQUEST_BYTES] __aligned(8);
++} sm_temp;
++
++/* Called only by the existing receive path. Never consume a command or event.
++ * Return -EAGAIN even on success. A sensor reply is NOT a shutdown ACK.
++ */
++static int sm_temp_reply(struct ps3_system_bus_device *dev,
++			 const struct ps3_sys_manager_header *h)
++{
++	u8 data[16] = {};
++	unsigned long flags;
++	int ret = -EPROTO;
++
++	if (h->payload_size && h->payload_size <= sizeof(data))
++		ret = ps3_vuart_read(dev, data, h->payload_size);
++	spin_lock_irqsave(&sm_temp_lock, flags);
++	if (sm_temp.pending) {
++		if (!ret)
++			ret = cell_sm_temp_decode(sm_temp.zone, sm_temp.pending,
++						   h->service_id, h->request_tag, data,
++						   h->payload_size, &sm_temp.value);
++		sm_temp.result = ret;
++		sm_temp.pending = 0;
++		complete(&sm_temp_done);
++	}
++	spin_unlock_irqrestore(&sm_temp_lock, flags);
++	if (ret)
++		dev_warn_once(&dev->core,
++			      "thermal reply rejected: SID %u, length %u, tag %u, version %u, zone %u, status %u\n",
++			      h->service_id, h->payload_size, h->request_tag,
++			      data[0], data[1], data[2]);
++	return -EAGAIN;
++}
++
++static int sm_temp_read(struct device *hwmon, enum hwmon_sensor_types type,
++			u32 attr, int channel, long *val)
++{
++	struct ps3_system_bus_device *dev = dev_get_drvdata(hwmon);
++	unsigned long flags;
++	int ret = -ENODATA;
++
++	if (type != hwmon_temp || attr != hwmon_temp_input ||
++	    channel < 0 || channel > 1)
++		return -EOPNOTSUPP;
++
++	mutex_lock(&sm_temp_io);
++	if (!READ_ONCE(sm_temperature) || sm_temp.stopped || sm_temp.failed ||
++	    system_state != SYSTEM_RUNNING)
++		goto out;
++
++	if (sm_temp.cache[channel] &&
++	    time_before(jiffies, sm_temp.expires[channel])) {
++		*val = sm_temp.cache[channel];
++		ret = 0;
++		goto out;
++	}
++
++	if (!++sm_temp.sequence)
++		++sm_temp.sequence;
++	ret = cell_sm_temp_request(sm_temp.request, channel, sm_temp.sequence);
++	if (ret)
++		goto out;
++
++	spin_lock_irqsave(&sm_temp_lock, flags);
++	reinit_completion(&sm_temp_done);
++	sm_temp.pending = sm_temp.sequence;
++	sm_temp.zone = channel;
++	sm_temp.result = -ETIMEDOUT;
++	spin_unlock_irqrestore(&sm_temp_lock, flags);
++
++	/* Send one fixed frame, never pass SID 13 to the legacy 8/16-byte
++	 * helper. Do not change the assertions on existing system requests.
++	 */
++	ret = ps3_vuart_write(dev, sm_temp.request, sizeof(sm_temp.request));
++	if (ret)
++		ret = -EIO;
++	else if (!wait_for_completion_timeout(&sm_temp_done, msecs_to_jiffies(500)))
++		ret = -ETIMEDOUT;
++
++	spin_lock_irqsave(&sm_temp_lock, flags);
++	sm_temp.pending = 0;
++	if (!ret)
++		ret = sm_temp.result;
++	if (!ret) {
++		*val = sm_temp.value;
++		sm_temp.cache[channel] = *val;
++		sm_temp.expires[channel] = jiffies + 5 * HZ;
++	}
++	spin_unlock_irqrestore(&sm_temp_lock, flags);
++	if (ret) {
++		/* Fail closed even if a late frame arrives. No automatic retries. */
++		sm_temp.failed = true;
++		dev_warn(&dev->core,
++			 "temperature channel %d failed (%d), polling disabled for this boot\n",
++			 channel, ret);
++	}
++out:
++	mutex_unlock(&sm_temp_io);
++	return ret;
++}
++
++static int sm_temp_label(struct device *hwmon, enum hwmon_sensor_types type,
++			 u32 attr, int channel, const char **str)
++{
++	if (type != hwmon_temp || attr != hwmon_temp_label ||
++	    channel < 0 || channel > 1)
++		return -EOPNOTSUPP;
++	*str = channel ? "RSX" : "CELL";
++	return 0;
++}
++
++static const struct hwmon_ops sm_temp_ops = {
++	.visible = 0444,
++	.read = sm_temp_read,
++	.read_string = sm_temp_label,
++};
++
++static const struct hwmon_channel_info * const sm_temp_channels[] = {
++	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT | HWMON_T_LABEL,
++			   HWMON_T_INPUT | HWMON_T_LABEL),
++	NULL
++};
++
++static const struct hwmon_chip_info sm_temp_chip = {
++	.ops = &sm_temp_ops,
++	.info = sm_temp_channels,
++};
++
++static void sm_temp_register(struct ps3_system_bus_device *dev)
++{
++	struct device *hwmon;
++
++	hwmon = devm_hwmon_device_register_with_info(&dev->core, "ps3sm", dev,
++						     &sm_temp_chip, NULL);
++	if (IS_ERR(hwmon))
++		dev_warn(&dev->core, "temperature unavailable (%ld)\n", PTR_ERR(hwmon));
++}
++
++static void sm_temp_stop(void)
++{
++	mutex_lock(&sm_temp_io);
++	sm_temp.stopped = true;
++	mutex_unlock(&sm_temp_io);
++}
+@@ -545,0 +718,8 @@
++	/* Preserve the one receiver, including during the shutdown handshake. */
++	if (header.size == 16 &&
++	    (header.service_id == CELL_SM_TEMP_SID ||
++	     header.service_id == CELL_SM_TEMP_REPLY_SID ||
++	     (header.service_id == PS3_SM_SERVICE_ID_REQUEST_ERROR &&
++	      READ_ONCE(sm_temp.pending))))
++		return sm_temp_reply(dev, &header);
++
+@@ -717,0 +898 @@
++	sm_temp_register(dev);
+@@ -723,0 +905 @@
++	sm_temp_stop();
+@@ -729,0 +912 @@
++	sm_temp_stop();

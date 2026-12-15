@@ -1,0 +1,15 @@
+[Match]
+Driver=ps3_jupiter_sta
+
+[Link]
+RequiredForOnline=no
+
+[Network]
+DHCP=ipv4
+IPv6AcceptRA=no
+DNSDefaultRoute=yes
+Domains=~.
+
+[DHCPv4]
+RouteMetric=600
+UseDNS=yes

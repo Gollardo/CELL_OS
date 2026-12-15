@@ -1,0 +1,209 @@
+#!/bin/busybox sh
+# PID 1 on the experimental USB. No SSH, automount services or HDD writes on entry.
+/bin/busybox --install -s /bin
+export PATH=/bin LC_ALL=C
+mkdir -p /dev /proc /sys /root /media /tmp
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+finish() {
+    trap - EXIT
+    echo 'Press Enter to power off. Keep the rescue USB and the Mac backup.'
+    read -r unused || :
+    poweroff -f
+    while :; do sleep 3600; done
+}
+trap finish EXIT
+set -eu
+fail() { echo "STOP: $*" >&2; exit 1; }
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mode=
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in cell.r1=*) [ -z "$mode" ] || fail 'duplicate mode'; mode=${arg#cell.r1=};; esac
+done
+case "$mode" in info|maint|root|menu|dedicated) ;; *) fail 'unknown boot mode';; esac
+[ "$(cat /sys/module/ps3disk/parameters/otheros_rw)" = N ] || fail 'region 3 option enabled'
+for tick in $(seq 1 40); do
+    seen=0
+    for f in /sys/class/block/*/region_map; do
+        [ ! -f "$f" ] || seen=$((seen+1))
+    done
+    [ "$seen" -ge 3 ] && break
+    sleep 1
+done
+if [ "$mode" = info ]; then
+    [ "$(cat /sys/module/ps3disk/parameters/region1_window)" = N ] || fail 'unexpected write opt-in'
+    [ "$seen" = 3 ] || fail 'incomplete map'
+    for f in /sys/class/block/*/region_map; do
+        d=${f%/region_map}
+        [ "$(cat "$d/ro")" = 1 ] || fail 'writable HDD view'
+        echo "${d##*/}: $(cat "$f"), bus/device/block/capacity/count: $(cat "$d/region_device")"
+    done
+    echo 'Read-only inspection finished.'
+    exit 0
+fi
+w=/sys/class/block/cellr1
+[ "$(cat /sys/firmware/ps3/fw-version)" = 4.9.3 ] || fail 'wrong firmware'
+sectors=8388608
+guard_set=guards
+if [ "$mode" = dedicated ]; then
+    [ -f /bin/r1-dedicated ] && [ "$(cat /sys/module/ps3disk/parameters/region1_full)" = Y ] &&
+        [ "$(cat /sys/module/ps3disk/parameters/region1_window)" = N ] || fail 'dedicated mode missing'
+    sectors=620423840
+    guard_set=outer
+else
+    [ "$(cat /sys/module/ps3disk/parameters/region1_window)" = Y ] || fail 'missing window opt-in'
+fi
+[ "$seen" = 3 ] && [ -b /dev/cellr1 ] && [ "$(cat "$w/ro")" = 0 ] || fail 'window absent'
+[ "$(cat "$w/size") $(cat "$w/queue/logical_block_size")" = "$sectors 512" ] || fail 'wrong window capacity'
+[ "$(cat "$w/region_map")" = '1 1 524304 620423840 1' ] || fail 'wrong region'
+[ "$(cat "$w/region_catalog")" = '0 0 0 625142448 1
+1 1 524304 620423840 1
+2 2 620948152 4194296 1' ] || fail 'repository mismatch'
+read -r bus id logical cap count < "$w/region_device"
+[ "$logical $cap $count" = '512 625142448 3' ] || fail 'ATA/repository mismatch'
+parent=$(readlink -f "$w/device")
+[ "$(basename "$(readlink -f "$parent/driver")")" = ps3disk ] || fail 'wrong driver'
+whole=
+cache=
+for f in /sys/class/block/*/region_map; do
+    d=${f%/region_map}
+    [ "$(readlink -f "$d/device")" = "$parent" ] || fail 'more than one controller'
+    [ "$d" != "$w" ] || continue
+    [ "$(cat "$d/ro")" = 1 ] || fail 'writable alias'
+    case "$(cat "$f")" in
+      '0 0 0 625142448 0') whole=/dev/${d##*/};;
+      '2 2 620948152 4194296 0') cache=/dev/${d##*/};;
+      *) fail 'unexpected alias';;
+    esac
+done
+[ -b "$whole" ] && [ -b "$cache" ] || fail 'incomplete protected aliases'
+echo "LV1 bus=$bus HDD=$id, guest region=1, physical start=524304, window=$sectors sectors."
+if [ "$mode" = dedicated ]; then
+    [ -x /bin/r1-blockdev ] || fail 'missing util-linux blockdev'
+    . /bin/r1-dedicated
+    lock_region
+    echo 'Region 1 read-only lock verified (BLKROGET=1).'
+fi
+kit=
+for tick in $(seq 1 40); do
+    for d in /sys/class/block/sd*; do
+        [ -e "$d" ] || continue
+        case "$(readlink -f "$d")" in */usb[0-9]*/*) ;; *) continue;; esac
+        node=/dev/${d##*/}
+        [ "$(/bin/blkid -p -s TYPE -o value "$node" 2>/dev/null || :)" = vfat ] || continue
+        dest=/media/${d##*/}
+        mkdir -p "$dest"
+        mount -t vfat -o ro,nosuid,nodev,noexec "$node" "$dest" || continue
+        if [ -f "$dest/CELLR1/SHA256SUMS" ]; then
+            [ -z "$kit" ] || fail 'multiple USB recovery kits'
+            kit=$dest
+            kit_node=$node
+        else
+            umount "$dest"
+        fi
+    done
+    [ -z "$kit" ] || break
+    sleep 1
+done
+[ -n "$kit" ] || fail 'no external USB recovery kit'
+cd "$kit/CELLR1"
+verify_member() {
+    record=$(grep -F "  $1" SHA256SUMS) || return 1
+    printf '%s\n' "$record" | sha256sum -c -
+}
+witness() {
+    /bin/r1-io "${guard_set:-guards}" "$whole" || { echo "HDD boundary check failed (status $?)" >&2; return 1; }
+    # Check the reader as well as the hasher, including termination by a signal.
+    measured=$(set -o pipefail; /bin/r1-io vflash "$whole" | sha256sum) ||
+        { echo "HDD VFLASH read/hash failed (status $?)" >&2; return 1; }
+    if [ "$mode" = maint ]; then
+        reference=/cell-r1.maint-reference
+        read -r expected_vflash < "$reference" || { echo 'Missing maintenance VFLASH reference' >&2; return 1; }
+    else
+        reference=/cell-r1.reference
+        expected_vflash=$(cat vflash.sha256) || { echo 'Cannot read USB VFLASH reference' >&2; return 1; }
+    fi
+    if [ "${measured%% *}" != "$expected_vflash" ]; then
+        echo 'HDD VFLASH differs from Mac reference (physical LBA 8, 524288 sectors)' >&2
+        echo "HDD SHA-256: ${measured%% *}" >&2
+        echo "Mac SHA-256: $expected_vflash" >&2
+        /bin/vflash-diagnose "$whole" "$reference" || echo 'VFLASH diagnostic read failed' >&2
+        repeat=$(set -o pipefail; /bin/r1-io vflash "$whole" | sha256sum) ||
+            { echo 'Second VFLASH stream failed' >&2; return 1; }
+        echo "HDD SHA-256, second stream: ${repeat%% *}" >&2
+        return 1
+    fi
+    echo 'HDD VFLASH: verified (256 MiB)'
+}
+read -r pinned_kit < /cell-r1.reference || fail 'missing Mac kit reference in initramfs'
+case "$pinned_kit" in *[!0-9a-f]*|'') fail 'unbound Mac kit reference';; esac
+[ "${#pinned_kit}" -eq 64 ] || fail 'invalid Mac kit reference'
+if [ "$mode" = dedicated ]; then
+    dedicated_console
+    [ "$mode" = root ] || fail 'no boot request'
+else
+while :; do
+    if [ "$mode" = menu ]; then
+        echo 'CELL - Region 1. Do not start GameOS.'
+        echo '1 + Enter   Start Debian on HDD (read/write)'
+        echo '2 + Enter   Maintenance and recovery'
+        echo '0 + Enter   Power off'
+    elif [ "$mode" = maint ]; then
+        echo 'Type CHECK (read only), TEST, DEPLOY, RESTORE or OFF.'
+    else
+        echo 'Type BOOT to mount the HDD root read-write, or OFF.'
+    fi
+    read -r choice expected extra || fail 'cancelled'
+    [ "$choice" != OFF ] || exit 0
+    [ -z "$extra" ] || fail 'unexpected confirmation'
+    case "$mode/$choice" in
+        menu/0) exit 0;;
+        menu/1) op=check-root;;
+        menu/2) [ -z "$expected" ] || fail 'unexpected confirmation'; mode=maint; continue;;
+        menu/*) echo 'Choose 1, 2 or 0.'; continue;;
+        maint/CHECK) op=compare;; maint/TEST) op=test;; maint/DEPLOY) op=deploy;;
+        maint/RESTORE) op=restore;; root/BOOT) op=check-root;; *) fail 'cancelled';; esac
+    hash=$(sha256sum SHA256SUMS)
+    hash=${hash%% *}
+    [ "$pinned_kit" = "$hash" ] || fail 'Mac kit SHA-256 mismatch'
+    [ -z "$expected" ] || [ "$expected" = "$pinned_kit" ] || fail 'confirmation does not match the kit'
+    if [ "$mode/$op" = menu/check-root ]; then
+        # Only an explicit 1 at the menu authorizes the normal Debian boot.
+        [ -z "$expected" ] || fail 'unexpected confirmation'
+        mode=root
+        echo 'Checking the installed Debian system before mounting the HDD.'
+    elif [ "$op" != compare ]; then
+        echo "Type YES to confirm $choice on Region 1, or OFF to power off."
+        read -r answer || fail 'cancelled'
+        [ "$answer" != OFF ] || exit 0
+        [ "$answer" = YES ] || continue
+    fi
+    verify_member metadata.sha256 && sha256sum -c metadata.sha256 || fail 'invalid witnesses'
+    if [ "$mode" = maint ]; then
+        verify_member backup.sha256 && sha256sum -c backup.sha256 || fail 'external rollback copy damaged'
+    fi
+    if [ "$op" = deploy ]; then
+        verify_member debian.ext4 || fail 'Debian image damaged'
+    fi
+    witness || fail 'protected metadata, boundary sectors or VFLASH mismatch'
+    if /bin/r1-io "$op" "$hash"; then
+        if [ "$mode" = root ]; then break; fi
+        witness || fail 'protected witnesses changed after operation'
+        echo "$choice verified. Keep GameOS disabled."
+    else
+        witness || fail 'operation failed AND protected witnesses differ'
+        [ "$mode" = maint ] || fail 'HDD root is not committed for this kit'
+        echo 'Operation failed. The console remains in maintenance; RESTORE requires fresh confirmation.'
+    fi
+done
+fi
+[ "$(/bin/blkid -p -s TYPE -o value /dev/cellr1)" = ext4 ] || fail 'wrong root filesystem'
+[ "$(/bin/blkid -p -s LABEL -o value /dev/cellr1)" = CELLR1ROOT ] || fail 'wrong root label'
+[ "$(/bin/blkid -p -s UUID -o value /dev/cellr1)" = 2a241dd4-df42-4fc7-9daf-f0961f422996 ] || fail 'wrong root UUID'
+cd /
+umount "$kit"
+mount -t ext4 -o rw,nodiscard /dev/cellr1 /root || fail 'root mount failed'
+[ -x /root/sbin/init ] || fail 'missing Debian init'
+for d in proc sys dev; do mount --move "/$d" "/root/$d"; done
+exec switch_root /root /sbin/init

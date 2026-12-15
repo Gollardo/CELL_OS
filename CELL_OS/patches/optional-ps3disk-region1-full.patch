@@ -1,0 +1,75 @@
+Subject: [PATCH] ps3disk: separate measured full Region 1 opt-in from the 4 GiB experiment
+SPDX-License-Identifier: GPL-2.0-only
+
+--- a/drivers/block/ps3disk.c
++++ b/drivers/block/ps3disk.c
+@@ -88,7 +88,19 @@
+ 
+ /* A region-relative view measured in the verified 512-byte LV1 blocks. */
+ #define CELL_R1_SECTORS (1ULL << 23)
++#define CELL_R1_FULL_SECTORS 620423840ULL
+ static bool region1_window;
++static bool region1_full;
++module_param(region1_full, bool, 0444);
++MODULE_PARM_DESC(region1_full, "Dedicated Debian on exactly the measured Region 1 (exclusive with other write modes)");
++
++static u64 ps3disk_r1_limit(void)
++{
++	if (otheros_rw || region1_window == region1_full)
++		return 0;
++	return region1_full ? CELL_R1_FULL_SECTORS : CELL_R1_SECTORS;
++}
++
+ module_param(region1_window, bool, 0444);
+ MODULE_PARM_DESC(region1_window, "Expose only the backed-up first 4 GiB of confirmed region 1 for writes");
+ 
+@@ -98,7 +110,7 @@
+ 	static const u64 sizes[] = { 625142448, 620423840, 4194296 };
+ 	unsigned int i;
+ 
+-	if (!region1_window || otheros_rw || dev->blk_size != 512 ||
++	if (!ps3disk_r1_limit() || dev->blk_size != 512 ||
+ 	    capacity != sizes[0] || dev->num_regions != ARRAY_SIZE(sizes) ||
+ 	    dev->accessible_regions != 7)
+ 		return false;
+@@ -113,7 +125,7 @@
+ {
+ 	if (id != 1 || (op != REQ_OP_READ && op != REQ_OP_WRITE))
+ 		return false;
+-	return count && start < CELL_R1_SECTORS && count <= CELL_R1_SECTORS - start;
++	return count && start < ps3disk_r1_limit() && count <= ps3disk_r1_limit() - start;
+ }
+ 
+ static ssize_t region_map_show(struct device *device,
+@@ -244,11 +256,11 @@
+ 
+ 	/* Final check on exactly the ID/LBAs passed to LV1, even after BLKROSET. */
+ 	if (region->window &&
+-	    (priv->blocking_factor != 1 || blk_rq_bytes(req) % 512 ||
++	    (region->index != 1 || priv->blocking_factor != 1 || blk_rq_bytes(req) % 512 ||
+ 	     blk_rq_bytes(req) > BOUNCE_SIZE ||
+ 	     !ps3disk_window_io(req_op(req), region_id, start_sector, sectors)))
+ 		return BLK_STS_IOERR;
+-	if (write && region1_window && !region->window)
++	if (write && (region1_window || region1_full) && !region->window)
+ 		return BLK_STS_IOERR;
+ 	if (write) {
+ 		/* Enforce the policy even if userspace clears the disk RO flag. */
+@@ -596,7 +608,7 @@
+ 
+ 	identified = !ps3disk_identify(dev);
+ 	window = identified && ps3disk_confirmed_window(dev, priv->raw_capacity);
+-	verified = identified && !region1_window &&
++	verified = identified && !region1_window && !region1_full &&
+ 		ps3disk_confirmed_otheros(dev, priv->raw_capacity);
+ 
+ 	error = blk_mq_alloc_sq_tag_set(&priv->tag_set, &ps3disk_mq_ops, 1, 0);
+@@ -627,7 +639,7 @@
+ 		if (r->window) {
+ 			strscpy(gendisk->disk_name, "cellr1", sizeof(gendisk->disk_name));
+ 			gendisk->flags |= GENHD_FL_NO_PART;
+-			set_capacity(gendisk, CELL_R1_SECTORS);
++			set_capacity(gendisk, ps3disk_r1_limit());
+ 		} else {
+ 			snprintf(gendisk->disk_name, sizeof(gendisk->disk_name),
+ 				 PS3DISK_NAME, 'a' + devidx + i);

@@ -1,0 +1,79 @@
+#!/bin/bash
+# Switch the R1MAINT kernel file for the next start. No power or bootloader actions.
+set -euo pipefail
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+dir=/boot/cell-hdd
+conf=/etc/yaboot.conf
+old=69443c2d4fdf1af834134cb572b6f3d36afff07dc66e3f4ef3dd4b7ea3523dee
+new=4f25110e7fee2a68bb256715bc359a66ab0f868773318a735c3b2471c90f1dae
+ram=9bbd620503f7d52041aeaa7217b32a6602bbeab7b33fa99660335ca9a660b7f6
+menu=5d091d11a0a5d0703b77cbddb672929f287b177ff1f12392f5c0132af9c24078
+
+check() {
+    [[ -f $2 && ! -L $2 ]]
+    printf '%s  %s\n' "$1" "$2" | sha256sum -c -
+}
+check_boot() {
+    check "$ram" "$dir/root.gz"
+    check "$menu" "$dir/menu"
+    check "$menu" "$conf"
+}
+preflight() {
+    [[ $EUID = 0 && $(uname -m) = ppc64 && $(uname -r) = 6.18.67-cell-ai-wifi ]]
+    grep -qE '(^| )cell\.r1=hdd( |$)' /proc/cmdline
+    [[ $(findmnt -no SOURCE /) = /dev/cellr1 && $(findmnt -no FSTYPE /) = ext4 ]]
+    [[ $(findmnt -T "$dir" -no TARGET) = / && $(realpath "$dir") = "$dir" ]]
+    [[ $(cat /sys/fs/ext4/cellr1/errors_count) = 0 ]]
+    if [[ $1 = install ]]; then
+        grep -qE '(^| )cell\.thermal=trial( |$)' /proc/cmdline
+        [[ $(zcat /proc/config.gz | sha256sum | cut -d' ' -f1) = e04aeda0ee9260c0d0e72d4e5cd8245139cefd16ec94f4439cf2080d043a6e01 ]]
+        [[ $(cat /sys/module/ps3_sys_manager/parameters/temperature) = Y ]]
+        systemctl is-enabled --quiet cell-temps.service
+        systemctl is-active --quiet cell-temps.service
+        [[ -s /boot/prev && ! -L /boot/prev ]]
+    fi
+}
+publish() {
+    local backup=$dir/zImage.before-thermal stage source current target
+    case $1 in
+        install) current=$old; target=$new; source=$dir/zImage.thermal ;;
+        rollback) current=$new; target=$old; source=$backup ;;
+        *) return 2 ;;
+    esac
+    check_boot
+    check "$current" "$dir/zImage"
+    check "$target" "$source"
+    stage=$(mktemp -d "$dir/.thermal.XXXXXXXX")
+    if [[ $1 = install && ! -e $backup && ! -L $backup ]]; then
+        cp --reflink=never -p "$dir/zImage" "$stage/backup"
+        check "$old" "$stage/backup"
+        ln -T "$stage/backup" "$backup"
+        unlink "$stage/backup"
+    fi
+    [[ ! "$backup" -ef "$dir/zImage" ]]
+    install -m 644 "$source" "$stage/zImage"
+    sync -f "$dir"
+    check "$old" "$backup"
+    check "$target" "$stage/zImage"
+    check "$current" "$dir/zImage"
+    check_boot
+    mv -T "$stage/zImage" "$dir/zImage"
+    rmdir "$stage"
+    sync -f "$dir"
+    check "$target" "$dir/zImage"
+    check "$old" "$backup"
+    check_boot
+}
+[[ $# = 1 && ( $1 = install || $1 = rollback ) ]] || {
+    echo 'Usage: cell-kernel install|rollback' >&2
+    exit 2
+}
+exec 9>/run/cell-kernel.lock
+flock -n 9
+preflight "$1"
+publish "$1"
+if [[ $1 = rollback ]]; then
+    systemctl disable --now cell-temps.service
+fi
+echo 'Disk updated. The running kernel has not changed.'

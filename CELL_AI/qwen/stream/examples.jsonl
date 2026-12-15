@@ -1,0 +1,6 @@
+{"task":"print(2**10)\nOutput only.","limit":5}
+{"task":"print(len(\"Cell\"))\nOutput only.","limit":3}
+{"task":"print(12 // 3)\nOutput only.","limit":2}
+{"task":"print(9 % 5)\nOutput only.","limit":2}
+{"task":"print(sum([1, 2]))\nOutput only.","limit":2}
+{"task":"print(5 * 1)\nOutput only.","limit":2}

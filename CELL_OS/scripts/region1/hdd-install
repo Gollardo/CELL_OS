@@ -1,0 +1,120 @@
+# PID 1 only. The HDD initramfs contains neither this installer nor its USB search.
+# The kernel and payload come from a read-only FAT mount, authenticated in RAM.
+payload=/tmp/cell-hdd
+mkdir "$payload"
+cp "$kit/boot/r1-full-zImage" "$payload/zImage"
+cp "$kit/HDD/root.gz" "$payload/root.gz"
+cp "$kit/HDD/menu" "$payload/menu"
+(cd "$payload" && sha256sum -c /payload.sha256) || fail 'incorrect installation files'
+cd /reference
+umount "$kit" || fail 'installation USB still busy'
+verify_expanded
+e2fsck -fn -E nodiscard "$disk" || fail 'ext4 needs attention'
+
+# No filesystem changes before a local decision. Only the exact menu we supplied
+# can be unlinked. Leave the installed release directory in place on disable.
+tree=/root
+dest=$tree/boot/cell-hdd
+menu=$tree/etc/yaboot.conf
+attached=no
+writable=no
+stage=
+absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+same_menu() {
+    [ ! -L "$menu" ] && [ -f "$menu" ] && cmp -s "$payload/menu" "$menu"
+}
+same_release() {
+    [ ! -L "$dest" ] && [ -d "$dest" ] || return 1
+    for item in zImage root.gz menu; do
+        [ ! -L "$dest/$item" ] && [ -f "$dest/$item" ] || return 1
+    done
+    (cd "$dest" && sha256sum -c /payload.sha256)
+}
+layout() {
+    for sub in boot etc; do
+        [ ! -L "$tree/$sub" ] && [ -d "$tree/$sub" ] || fail 'unexpected directory'
+    done
+    [ -x "$tree/sbin/init" ] || fail 'Debian init missing'
+    for alt in yaboot.conf yaboot.cnf etc/yaboot.cnf suseboot/yaboot.cnf YABOOT.CONF YABOOT.CNF ETC/YABOOT.CONF ETC/YABOOT.CNF SUSEBOOT/YABOOT.CNF; do
+        absent "$tree/$alt" || fail 'another boot menu exists'
+    done
+}
+attach() {
+    mount -t ext4 -o "$1" "$disk" "$tree" || fail 'mount failed'
+    attached=yes
+    layout
+}
+detach() {
+    umount "$tree" || fail 'unmount failed'
+    attached=no
+}
+cleanup_install() {
+    trap - EXIT
+    set +e
+    cd /
+    sync
+    if [ "$attached" = yes ]; then
+        umount "$tree" || echo 'WARNING: cannot unmount HDD'
+    fi
+    if [ "$writable" = yes ]; then
+        /bin/r1-blockdev --setro "$disk" || echo 'WARNING: cannot relock HDD'
+    fi
+    finish
+}
+trap cleanup_install EXIT
+attach ro,noload
+if absent "$menu"; then
+    absent "$dest" || same_release || fail 'different boot files already exist'
+    action=INSTALL
+    echo 'Add /boot/cell-hdd and /etc/yaboot.conf on the installed Debian root.'
+else
+    same_menu || fail 'existing yaboot.conf is different'
+    action=DISABLE
+    echo 'HDD menu already installed. DISABLE removes only that menu. Keep the USB.'
+fi
+detach
+echo "Type $action to confirm, or 0 to power off."
+IFS= read -r answer || fail 'cancelled'
+[ "$answer" = "$action" ] || { echo 'Cancelled. HDD remains read only.'; exit 0; }
+
+# Repeat the identity and guard checks after waiting for the keyboard.
+verify_expanded
+writable=yes
+unlock
+attach rw,nodiscard
+if [ "$action" = INSTALL ]; then
+    absent "$menu" || fail 'menu appeared during installation'
+    if absent "$dest"; then
+        stage=$(mktemp -d "$tree/boot/.cell-hdd.XXXXXX")
+        for item in zImage root.gz menu; do
+            cp "$payload/$item" "$stage/$item"
+            chmod 644 "$stage/$item"
+        done
+        chmod 755 "$stage"
+        (cd "$stage" && sha256sum -c /payload.sha256) || fail 'staged payload damaged'
+        sync
+        mv -T "$stage" "$dest" || fail 'cannot publish boot directory'
+        sync
+    fi
+    same_release || fail 'boot directory does not match'
+    # Hard link on the same filesystem, with no overwrite and no partial menu.
+    ln -T "$dest/menu" "$menu" || fail 'cannot publish menu'
+else
+    same_menu || fail 'different boot menu'
+    rm "$menu" || fail 'cannot disable boot menu'
+fi
+sync
+detach
+lock_again
+writable=no
+verify_expanded
+e2fsck -fn -E nodiscard "$disk" || fail 'post-install ext4 check failed'
+attach ro,noload
+if [ "$action" = INSTALL ]; then
+    same_release && same_menu || fail 'HDD read-back failed'
+else
+    absent "$menu" || fail 'HDD menu still exists'
+fi
+detach
+echo "$action verified. HDD remains read only. Keep GameOS disabled."
+exit 0

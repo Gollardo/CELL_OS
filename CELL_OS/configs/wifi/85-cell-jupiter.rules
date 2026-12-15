@@ -1,0 +1,1 @@
+SUBSYSTEM=="net", ACTION=="add", DRIVERS=="ps3_jupiter_sta", TAG+="systemd", ENV{SYSTEMD_WANTS}+="cell-wifi@$name.service"

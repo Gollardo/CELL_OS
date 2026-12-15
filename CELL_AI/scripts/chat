@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+ulimit -c 0
+cd "$HOME/CELL_AI"
+[[ $(uname -m) = ppc64 ]] || exit 1
+exec 9<bin/cell-chat
+flock -n 9 || { echo "Чат уже запущен. Завершите его командой /exit."; exit 1; }
+[[ $(awk '/^MemAvailable:/{print $2}' /proc/meminfo) -gt 85000 ]] || { echo "Недостаточно свободной памяти."; exit 1; }
+sha256sum --quiet -c bin/chat.sha256
+exec bin/cell-chat models/stories15M.be.bin models/tokenizer.be.bin "$@"

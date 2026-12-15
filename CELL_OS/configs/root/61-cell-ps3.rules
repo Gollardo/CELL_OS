@@ -1,0 +1,7 @@
+ACTION!="add|change", GOTO="cell_end"
+SUBSYSTEM!="block", GOTO="cell_end"
+KERNEL!="ps3d[a-p]|ps3d[a-p][0-9]*", GOTO="cell_end"
+IMPORT{builtin}="blkid"
+ENV{ID_FS_UUID_ENC}=="?*", SYMLINK+="disk/by-uuid/$env{ID_FS_UUID_ENC}"
+ENV{ID_FS_LABEL_ENC}=="?*", SYMLINK+="disk/by-label/$env{ID_FS_LABEL_ENC}"
+LABEL="cell_end"

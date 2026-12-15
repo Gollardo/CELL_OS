@@ -1,0 +1,17 @@
+[Unit]
+Description=CELL Jupiter WPA2 on %I
+BindsTo=sys-subsystem-net-devices-%i.device
+After=sys-subsystem-net-devices-%i.device
+ConditionPathExists=/etc/cell-wifi/network.conf
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/wpa_supplicant -qq -Dwext -i%i -c/etc/cell-wifi/network.conf
+Restart=always
+RestartSec=8
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=sys-subsystem-net-devices-%i.device

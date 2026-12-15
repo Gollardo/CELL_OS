@@ -1,0 +1,23 @@
+# Isolated fallback builder for the CELL_AI Qwen experiments.
+# Build with a Dockerfile on stdin and an empty context, then disable
+# networking for every run that receives project data.
+FROM debian:trixie-slim
+ENV LC_ALL=C
+RUN set -eu; \
+    apt-get -o Acquire::Retries=2 update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        gcc-powerpc64-linux-gnu libc6-dev-ppc64-cross binutils-powerpc64-linux-gnu \
+        make gcc libc6-dev bison flex python3-minimal qemu-user xz-utils zlib1g-dev; \
+    powerpc64-linux-gnu-gcc --version | head -1; \
+    mkdir /build /work; cd /build; \
+    apt-get download binutils-source=2.44-3; \
+    echo '5537e9ee460ac2c02a422efdf251f12b449febf0cc54dfbcca91417b694c135f  binutils-source_2.44-3_all.deb' | sha256sum -c -; \
+    dpkg-deb -x binutils-source_2.44-3_all.deb pkg; \
+    tar -xf pkg/usr/src/binutils/binutils-2.44.tar.xz
+RUN set -eu; mkdir -p /opt/spu; cd /opt/spu; \
+    /build/binutils-2.44/configure --target=spu --disable-nls --disable-werror --disable-gdb \
+        --disable-gprof --disable-sim --disable-ld --disable-gold --disable-gprofng >configure.log 2>&1 || { tail -20 configure.log; exit 1; }; \
+    make -j2 MAKEINFO=true all-gas all-binutils >make.log 2>&1 || { tail -25 make.log; exit 1; }; \
+    gas/as-new --version | head -5; binutils/objcopy --version | head -1
+WORKDIR /work
+USER 65534:65534

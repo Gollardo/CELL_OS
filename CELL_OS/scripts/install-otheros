@@ -1,0 +1,53 @@
+#!/bin/bash
+# Called as PID 1 from the USB maintenance entry. No arguments or target override.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+die() { echo "CELL: $*" >&2; exit 1; }
+[[ $# = 0 && $$ = 1 && -t 0 ]] || die 'Use CELLINSTALL on the physical Petitboot console.'
+finish() {
+    echo 'Press Enter to power off. On failure, leave the USB drive connected.'
+    IFS= read -r _ || true
+    sync
+    /usr/bin/systemctl --force --force poweroff
+    while :; do sleep 3600; done
+}
+trap finish EXIT
+for token in cell.root=usb cell.install=1 ps3disk.otheros_rw=1; do
+    tr ' ' '\n' < /proc/cmdline | grep -Fx "$token" >/dev/null || die "Missing $token"
+done
+dev=/dev/ps3dd
+sys=/sys/class/block/ps3dd
+[[ -b $dev && -f $sys/region_map && ! -f $sys/partition ]] || die 'OtherOS region absent.'
+read -r idx id start sectors writable < "$sys/region_map"
+[[ "$idx $id $writable" = '3 3 1' && $(cat "$sys/ro") = 0 && $(cat "$sys/size") = "$sectors" ]] || die 'Region identity or write policy mismatch.'
+for protected in ps3da ps3db ps3dc; do
+    [[ $(cat "/sys/class/block/$protected/ro") = 1 ]] || die "$protected is writable"
+done
+rootdev=$(findmnt -n -o MAJ:MIN /)
+rootpath=$(readlink -f "/sys/dev/block/$rootdev")
+[[ $rootpath = */usb[0-9]*/* && $(cat "$rootpath/partition") = 2 ]] || die 'Root must be USB partition 2.'
+usb=$(basename "$(dirname "$rootpath")")
+mkdir -p /run/cellmedia
+mount -t vfat -o ro "/dev/${usb}1" /run/cellmedia
+cd /run/cellmedia/install
+sha256sum --strict -c SHA256SUMS
+read -r bytes rawhash < image.info
+[[ $bytes =~ ^[1-9][0-9]{0,10}$ && $rawhash =~ ^[0-9a-f]{64}$ ]] || die 'Bad image manifest.'
+(( bytes <= sectors*512 && bytes%512 == 0 )) || die 'Region too small.'
+check=$(gzip -dc otheros.img.gz | sha256sum)
+[[ ${check%% *} = "$rawhash" ]] || die 'Uncompressed image hash mismatch.'
+[[ $(gzip -dc otheros.img.gz | wc -c) -eq $bytes ]] || die 'Image length mismatch.'
+for path in "$sys" /sys/class/block/ps3dd[0-9]*; do
+    [[ -e $path ]] || continue
+    number=$(cat "$path/dev")
+    ! awk -v d="$number" '$3==d {found=1} END{exit !found}' /proc/self/mountinfo || die "$path is mounted"
+    [[ -z $(ls -A "$path/holders") ]] || die "$path has holders"
+    ! grep -q "^/dev/${path##*/} " /proc/swaps || die "$path is swap"
+done
+echo "Erase /dev/ps3dd ONLY. LV1 index=$idx id=$id start=$start sectors=$sectors. Image bytes=$bytes."
+echo "Check these numbers against the region you created. Type: ERASE REGION 3 $start $sectors"
+IFS= read -r reply
+[[ "$reply" = "ERASE REGION 3 $start $sectors" ]] || die 'Cancelled.'
+check=$(gzip -dc otheros.img.gz | /usr/local/libexec/cell-region-copy "$bytes" | sha256sum)
+[[ ${check%% *} = "$rawhash" ]] || die 'Read-back failed. Boot USB again.'
+echo 'Verified. Remove the USB drive after powering down and select CELLHDD in Petitboot.'

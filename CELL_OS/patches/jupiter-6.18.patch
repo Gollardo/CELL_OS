@@ -1,0 +1,385 @@
+--- a/ps3_jupiter.c
++++ b/ps3_jupiter.c
+@@ -1104,10 +1104,6 @@
+ 
+ 	memcpy(jd->mac_addr, &v1, ETH_ALEN);
+ 
+-	dev_info(&udev->dev, "MAC address: %02x:%02x:%02x:%02x:%02x:%02x\n",
+-	    jd->mac_addr[0], jd->mac_addr[1], jd->mac_addr[2],
+-	    jd->mac_addr[3], jd->mac_addr[4], jd->mac_addr[5]);
+-
+ 	/* get channel info */
+ 
+ 	err = lv1_net_control(LV1_SB_BUS_ID, LV1_GELIC_DEV_ID,
+@@ -1198,7 +1194,7 @@
+ 
+ static struct usb_device_id ps3_jupiter_devtab[] = {
+ 	{
+-		.match_flags = USB_DEVICE_ID_MATCH_VENDOR | USB_DEVICE_ID_MATCH_INT_INFO,
++		.match_flags = USB_DEVICE_ID_MATCH_DEVICE | USB_DEVICE_ID_MATCH_INT_INFO,
+ 		.idVendor = 0x054c,
+ 		.idProduct = 0x036f,
+ 		.bInterfaceClass = USB_CLASS_VENDOR_SPEC,
+--- a/ps3_jupiter_sta.c
++++ b/ps3_jupiter_sta.c
+@@ -133,7 +133,6 @@
+ 
+ 	unsigned long status;
+ 
+-	struct iw_public_data wireless_data;
+ 	struct iw_statistics wireless_stat;
+ 
+ 	struct notifier_block event_listener;
+@@ -415,12 +414,14 @@
+ 		jstad->channel = 0;
+ 		clear_bit(PS3_JUPITER_STA_CONFIG_CHANNEL_SET, &jstad->config_status);
+ 	} else {
+-		if (freq->e == 1)
++		if (freq->e == 6)
++			channel = ps3_jupiter_sta_freq_to_channel(freq->m);
++		else if (freq->e == 1)
+ 			channel = ps3_jupiter_sta_freq_to_channel(freq->m / 100000);
+ 		else
+ 			channel = freq->m;
+ 
+-		if (!channel || !(jstad->channel_info & (1 << (channel - 1)))) {
++		if (!channel || channel > ARRAY_SIZE(ps3_jupiter_sta_channel_freq) || !(jstad->channel_info & (1 << (channel - 1)))) {
+ 			err = -EINVAL;
+ 			goto done;
+ 		}
+@@ -488,23 +489,29 @@
+ 
+ 	if (wrqu->data.length == sizeof(*scan_req)) {
+ 		scan_req = (struct iw_scan_req *) extra;
++		if (scan_req->num_channels > ARRAY_SIZE(scan_req->channel_list) ||
++		    scan_req->essid_len > IW_ESSID_MAX_SIZE)
++			return -EINVAL;
+ 
+ 		if (wrqu->data.flags & IW_SCAN_THIS_ESSID) {
+ 			essid = scan_req->essid;
+ 			essid_length = scan_req->essid_len;
+ 
+-			pr_debug("%s: essid %s\n", __func__, essid);
+ 		}
+ 
+ 		if (scan_req->num_channels > 0)
+ 			channels = 0;
+ 
+ 		for (i = 0; i < scan_req->num_channels; i++) {
+-			if (scan_req->channel_list[i].e == 1)
++			if (scan_req->channel_list[i].e == 6)
++				channel = ps3_jupiter_sta_freq_to_channel(scan_req->channel_list[i].m);
++			else if (scan_req->channel_list[i].e == 1)
+ 				channel = ps3_jupiter_sta_freq_to_channel(scan_req->channel_list[i].m / 100000);
+ 			else
+ 				channel = scan_req->channel_list[i].m;
+ 
++			if (!channel || channel > ARRAY_SIZE(ps3_jupiter_sta_channel_freq))
++				return -EINVAL;
+ 			channels |= 1 << (channel - 1);
+ 		}
+ 
+@@ -715,12 +722,11 @@
+ 
+ 	spin_lock_irqsave(&jstad->lock, irq_flags);
+ 
+-	if (wrqu->essid.flags) {
++	if (wrqu->essid.flags && wrqu->essid.length) {
+ 		memcpy(jstad->essid, extra, wrqu->essid.length);
+ 		jstad->essid_length = wrqu->essid.length;
+ 		set_bit(PS3_JUPITER_STA_CONFIG_ESSID_SET, &jstad->config_status);
+ 
+-		pr_debug("%s: essid %s\n", __func__, extra);
+ 	} else {
+ 		clear_bit(PS3_JUPITER_STA_CONFIG_ESSID_SET, &jstad->config_status);
+ 
+@@ -778,6 +784,7 @@
+ 		memcpy(jstad->desired_bssid, wrqu->ap_addr.sa_data, ETH_ALEN);
+ 		set_bit(PS3_JUPITER_STA_CONFIG_BSSID_SET, &jstad->config_status);
+ 	} else {
++		clear_bit(PS3_JUPITER_STA_CONFIG_BSSID_SET, &jstad->config_status);
+ 		memset(jstad->desired_bssid, 0, ETH_ALEN);
+ 	}
+ 
+@@ -798,7 +805,10 @@
+ 	spin_lock_irqsave(&jstad->lock, irq_flags);
+ 
+ 	wrqu->ap_addr.sa_family = ARPHRD_ETHER;
+-	memcpy(wrqu->ap_addr.sa_data, jstad->desired_bssid, ETH_ALEN);
++	if (jstad->assoc_status == PS3_JUPITER_STA_ASSOC_OK)
++		memcpy(wrqu->ap_addr.sa_data, jstad->bssid, ETH_ALEN);
++	else
++		memset(wrqu->ap_addr.sa_data, 0, ETH_ALEN);
+ 
+ 	spin_unlock_irqrestore(&jstad->lock, irq_flags);
+ 
+@@ -1192,8 +1202,9 @@
+ 	pr_debug("%s: called\n", __func__);
+ 
+ 	netif_stop_queue(netdev);
+-
+-	cancel_delayed_work(&jstad->assoc_work);
++	netif_carrier_off(netdev);
++
++	cancel_delayed_work_sync(&jstad->assoc_work);
+ 
+ 	if (jstad->assoc_status == PS3_JUPITER_STA_ASSOC_OK)
+ 		ps3_jupiter_sta_disassoc(jstad);
+@@ -1253,7 +1264,7 @@
+  */
+ static void ps3_jupiter_sta_get_drvinfo(struct net_device *netdev, struct ethtool_drvinfo *info)
+ {
+-	/* XXX: implement */
++	strscpy(info->driver, KBUILD_MODNAME, sizeof(info->driver));
+ }
+ 
+ /*
+@@ -1261,9 +1272,7 @@
+  */
+ static u32 ps3_jupiter_sta_get_link(struct net_device *netdev)
+ {
+-	/* XXX: implement */
+-
+-	return 0;
++	return netif_carrier_ok(netdev);
+ }
+ 
+ static const iw_handler ps3_jupiter_sta_iw_handler[] =
+@@ -1362,7 +1371,7 @@
+ 	case 0:
+ 		/* success */
+ 
+-		if (urb->actual_length == 0x10) {
++		if (urb->actual_length < ETH_HLEN || urb->actual_length == 0x10) {
+ 			dev_info(&udev->dev, "got empty Rx URB\n");
+ 			break;
+ 		}
+@@ -1425,6 +1434,7 @@
+ 	unsigned long irq_flags;
+ 
+ 	dev_dbg(&udev->dev, "Tx URB completed (%d)\n", urb->status);
++	atomic_dec(&jstad->tx_submitted_urbs);
+ 
+ 	switch (urb->status) {
+ 	case 0:
+@@ -1436,8 +1446,6 @@
+ 		netdev->stats.tx_bytes += skb->len;
+ 
+ 		spin_unlock_irqrestore(&jstad->lock, irq_flags);
+-
+-		atomic_dec(&jstad->tx_submitted_urbs);
+ 	break;
+ 	case -ECONNRESET:
+ 	case -ENOENT:
+@@ -1517,7 +1525,8 @@
+ 	spin_unlock_irqrestore(&jstad->lock, irq_flags);
+ 	dev_kfree_skb_any(skb);
+ 
+-	return err;
++	/* skb consumed even on a drop, never let the stack retry it. */
++	return NETDEV_TX_OK;
+ }
+ 
+ /*
+@@ -1549,15 +1558,12 @@
+ 
+ 	pr_debug("%s: called\n", __func__);
+ 
+-#ifdef DEBUG
+-	if (essid && essid_length)
+-		pr_debug("%s: essid %s\n", __func__, essid);
+-#endif
+ 
+ 	if (mutex_lock_interruptible(&jstad->scan_lock))
+ 		return -ERESTARTSYS;
+ 
+-	if (jstad->scan_status == PS3_JUPITER_STA_SCAN_IN_PROGRESS) {
++	if (jstad->scan_status == PS3_JUPITER_STA_SCAN_IN_PROGRESS &&
++	    time_before(jiffies, jstad->scan_expires)) {
+ 		err = 0;
+ 		goto done;
+ 	}
+@@ -1598,9 +1604,10 @@
+ 		payload_length += 2 + essid_ie[1];
+ 	}
+ 
+-	init_completion(&jstad->scan_done_comp);
++	reinit_completion(&jstad->scan_done_comp);
+ 
+ 	jstad->scan_status = PS3_JUPITER_STA_SCAN_IN_PROGRESS;
++	jstad->scan_expires = jiffies + 10 * HZ;
+ 
+ 	err = ps3_jupiter_exec_eurus_cmd(PS3_EURUS_CMD_START_SCAN,
+ 	    eurus_cmd_start_scan, payload_length, &status, NULL, NULL);
+@@ -1674,9 +1681,16 @@
+ 
+ 	for (i = 0, eurus_scan_result = eurus_cmd_get_scan_results->result;
+ 	     i < eurus_cmd_get_scan_results->count; i++) {
++		size_t offset = (u8 *)eurus_scan_result - buf;
++
++		if (offset > response_length || response_length - offset < sizeof(*eurus_scan_result))
++			break;
+ 		eurus_scan_result_length = le16_to_cpu(eurus_scan_result->length) +
+ 		    sizeof(eurus_scan_result->length);
+-		ie_length = (u8 *) eurus_scan_result + eurus_scan_result_length - eurus_scan_result->ie;
++		if (eurus_scan_result_length < sizeof(*eurus_scan_result) ||
++		    eurus_scan_result_length > response_length - offset)
++			break;
++		ie_length = eurus_scan_result_length - sizeof(*eurus_scan_result);
+ 
+ 		scan_result = kzalloc(sizeof(*scan_result) + ie_length, GFP_KERNEL);
+ 		if (!scan_result)
+@@ -1690,8 +1704,13 @@
+ 		scan_result->ie_length = ie_length;
+ 
+ 		for (ie = scan_result->ie;
+-		     ie < (scan_result->ie + scan_result->ie_length);
++		     scan_result->ie + ie_length - ie >= 2;
+ 		     ie += (2 + ie[1])) {
++			if (ie[1] > scan_result->ie + ie_length - ie - 2)
++				break;
++			if ((ie[0] == WLAN_EID_DS_PARAMS && ie[1] != 1) ||
++			    (ie[0] == WLAN_EID_SSID && ie[1] > IW_ESSID_MAX_SIZE))
++				continue;
+ 			switch (ie[0]) {
+ 			case WLAN_EID_SSID:
+ 				scan_result->essid_ie = ie;
+@@ -1870,16 +1889,12 @@
+ 		}
+ 
+ 		if ((essid_length != jstad->essid_length) ||
+-		    strncmp(essid, jstad->essid, essid_length))
++		    memcmp(essid, jstad->essid, essid_length))
+ 			continue;
+ 
+ 		if (test_bit(PS3_JUPITER_STA_CONFIG_BSSID_SET, &jstad->config_status)) {
+-			if (!ether_addr_equal(jstad->desired_bssid, scan_result->bssid)) {
+-				best_scan_result = scan_result;
+-				break;
+-			} else {
++			if (!ether_addr_equal_unaligned(jstad->desired_bssid, scan_result->bssid))
+ 				continue;
+-			}
+ 		}
+ 
+ 		switch (jstad->wpa_mode) {
+@@ -2139,7 +2154,7 @@
+ 		}
+ 	}
+ 
+-	init_completion(&jstad->assoc_done_comp);
++	reinit_completion(&jstad->assoc_done_comp);
+ 
+ 	jstad->assoc_status = PS3_JUPITER_STA_ASSOC_IN_PROGRESS;
+ 
+@@ -2219,7 +2234,8 @@
+ 		if (err)
+ 			goto done;
+ 
+-		wait_for_completion(&jstad->scan_done_comp);
++		if (!wait_for_completion_timeout(&jstad->scan_done_comp, 10 * HZ))
++			goto done;
+ 	}
+ 
+ 	mutex_lock(&jstad->scan_lock);
+@@ -2365,7 +2381,8 @@
+ 		return;
+ 	}
+ 
+-	if (expected_event_id == event_id) {
++	if (expected_event_id == event_id &&
++	    jstad->assoc_status == PS3_JUPITER_STA_ASSOC_IN_PROGRESS) {
+ 		complete(&jstad->assoc_done_comp);
+ 		netif_carrier_on(jstad->netdev);
+ 	}
+@@ -2440,7 +2457,6 @@
+  */
+ static int ps3_jupiter_sta_set_mac_addr(struct ps3_jupiter_sta_dev *jstad)
+ {
+-	struct usb_device *udev = jstad->udev;
+ 	struct net_device *netdev = jstad->netdev;
+ 	struct ps3_eurus_cmd_get_mac_addr_list *eurus_cmd_get_mac_addr_list;
+ 	struct ps3_eurus_cmd_set_mac_addr *eurus_cmd_set_mac_addr;
+@@ -2473,10 +2489,6 @@
+ 
+ 	eth_hw_addr_set(netdev, eurus_cmd_get_mac_addr_list->mac_addr);
+ 
+-	dev_info(&udev->dev, "MAC address: %02x:%02x:%02x:%02x:%02x:%02x\n",
+-	    netdev->dev_addr[0], netdev->dev_addr[1], netdev->dev_addr[2],
+-	    netdev->dev_addr[3], netdev->dev_addr[4], netdev->dev_addr[5]);
+-
+ 	/* set MAC address */
+ 
+ 	eurus_cmd_set_mac_addr = (struct ps3_eurus_cmd_set_mac_addr *) buf;
+@@ -2565,6 +2577,7 @@
+ 	jstad->scan_status = PS3_JUPITER_STA_SCAN_INVALID;
+ 
+ 	jstad->config_status = 0;
++	memzero_explicit(jstad->psk, sizeof(jstad->psk));
+ 
+ 	jstad->opmode = PS3_JUPITER_STA_OPMODE_11G;
+ 
+@@ -2607,7 +2620,7 @@
+ static void ps3_jupiter_sta_destroy_assoc_worker(struct ps3_jupiter_sta_dev *jstad)
+ {
+ 	if (jstad->assoc_queue) {
+-		cancel_delayed_work(&jstad->assoc_work);
++		cancel_delayed_work_sync(&jstad->assoc_work);
+ 		flush_workqueue(jstad->assoc_queue);
+ 		destroy_workqueue(jstad->assoc_queue);
+ 		jstad->assoc_queue = NULL;
+@@ -2761,13 +2774,13 @@
+ 	jstad = netdev_priv(netdev);
+ 	jstad->netdev = netdev;
+ 
+-	SET_NETDEV_DEV(netdev, &udev->dev);
++	SET_NETDEV_DEV(netdev, &interface->dev);
++	netif_carrier_off(netdev);
+ 
+ 	strcpy(netdev->name, "wlan%d");
+ 
+ 	netdev->ethtool_ops = &ps3_jupiter_sta_ethtool_ops;
+ 	netdev->netdev_ops = &ps3_jupiter_sta_net_device_ops;
+-	netdev->wireless_data = &jstad->wireless_data;
+ 	netdev->wireless_handlers = &ps3_jupiter_sta_iw_handler_def;
+ 
+ 	jstad->udev = usb_get_dev(udev);
+@@ -2781,6 +2794,11 @@
+ 
+ 	spin_lock_init(&jstad->lock);
+ 
++	mutex_init(&jstad->scan_lock);
++	INIT_LIST_HEAD(&jstad->scan_result_list);
++	mutex_init(&jstad->assoc_lock);
++	init_completion(&jstad->scan_done_comp);
++	init_completion(&jstad->assoc_done_comp);
+ 	jstad->event_listener.notifier_call = ps3_jupiter_sta_event_handler;
+ 
+ 	err = ps3_jupiter_register_event_listener(&jstad->event_listener);
+@@ -2789,17 +2807,12 @@
+ 		goto fail_free_netdev;
+ 	}
+ 
+-	mutex_init(&jstad->scan_lock);
+-	INIT_LIST_HEAD(&jstad->scan_result_list);
+-
+ 	err = ps3_jupiter_sta_get_channel_info(jstad);
+ 	if (err) {
+ 		dev_err(&udev->dev, "could not get channel info (%d)\n", err);
+ 		goto fail_unregister_event_listener;
+ 	}
+ 
+-	mutex_init(&jstad->assoc_lock);
+-
+ 	err = ps3_jupiter_sta_create_assoc_worker(jstad);
+ 	if (err) {
+ 		dev_err(&udev->dev, "could not create assoc work queue (%d)\n", err);
+@@ -2910,7 +2923,7 @@
+ 
+ static struct usb_device_id ps3_jupiter_sta_devtab[] = {
+ 	{
+-		.match_flags = USB_DEVICE_ID_MATCH_VENDOR | USB_DEVICE_ID_MATCH_INT_INFO,
++		.match_flags = USB_DEVICE_ID_MATCH_DEVICE | USB_DEVICE_ID_MATCH_INT_INFO,
+ 		.idVendor = 0x054c,
+ 		.idProduct = 0x036f,
+ 		.bInterfaceClass = USB_CLASS_VENDOR_SPEC,

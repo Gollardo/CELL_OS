@@ -1,0 +1,43 @@
+#!/bin/busybox sh
+BB=/bin/busybox
+$BB mkdir -p /dev /proc /sys /root
+$BB mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+$BB mount -t proc proc /proc
+$BB mount -t sysfs sysfs /sys
+rescue() { echo "CELL: $*. Emergency shell on console."; exec $BB sh; }
+mode=
+install=0
+for arg in $($BB cat /proc/cmdline); do
+    case "$arg" in cell.install=1) install=1;; cell.root=usb) mode=usb;; cell.root=otheros) mode=otheros;; esac
+done
+[ -n "$mode" ] || rescue "Missing cell.root"
+found=
+for tick in $($BB seq 1 40); do
+    if [ "$mode" = usb ]; then
+        for path in /sys/class/block/sd*2; do
+            [ -f "$path/partition" ] || continue
+            [ "$($BB cat "$path/partition")" = 2 ] || continue
+            case "$($BB readlink -f "$path")" in */usb[0-9]*/*) ;; *) continue;; esac
+            dev=/dev/${path##*/}
+            [ "$(/bin/blkid -p -s LABEL -o value "$dev")" = CELLROOT ] || continue
+            [ -z "$found" ] || rescue "More than one CELL USB root"
+            found=$dev
+        done
+    else
+        if [ -b /dev/ps3dd2 ] && read -r idx id start size rw < /sys/class/block/ps3dd/region_map; then
+            [ "$idx $id $rw" = '3 3 1' ] || rescue "OtherOS is unconfirmed or read-only"
+            [ "$(/bin/blkid -p -s LABEL -o value /dev/ps3dd2)" = CELLROOT ] && found=/dev/ps3dd2
+        fi
+    fi
+    [ -z "$found" ] || break
+    $BB sleep 1
+done
+[ -b "$found" ] || rescue "No matching $mode root"
+$BB mount -t ext4 -o rw "$found" /root || rescue "Cannot mount $found"
+[ -x /root/sbin/init ] || rescue "Missing Debian init"
+for dir in proc sys dev; do $BB mount --move "/$dir" "/root/$dir" || rescue "move $dir"; done
+if [ "$install" = 1 ] && [ "$mode" = usb ]; then
+    exec $BB switch_root /root /usr/local/sbin/install-otheros
+fi
+exec $BB switch_root /root /sbin/init

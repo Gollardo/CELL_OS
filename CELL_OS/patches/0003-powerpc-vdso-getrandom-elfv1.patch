@@ -1,0 +1,15 @@
+Subject: [PATCH] powerpc/vdso: provide the ELFv1 code entry for the ChaCha20 helper
+
+The 64-bit ELFv1 C object references the dotted entry in its REL24
+relocations. The assembly only defines the undotted name. Export the
+code-entry alias for this vDSO so the static branches bind to the helper.
+
+--- a/arch/powerpc/kernel/vdso/vgetrandom-chacha.S
++++ b/arch/powerpc/kernel/vdso/vgetrandom-chacha.S
+@@ -363,3 +363,6 @@
+ #endif	/* __powerpc64__ */
+ 	blr
+ SYM_FUNC_END(__arch_chacha20_blocks_nostack)
++#if defined(__VDSO64__) && defined(CONFIG_PPC64_ELF_ABI_V1)
++SYM_FUNC_ALIAS(DOTSYM(__arch_chacha20_blocks_nostack), __arch_chacha20_blocks_nostack)
++#endif

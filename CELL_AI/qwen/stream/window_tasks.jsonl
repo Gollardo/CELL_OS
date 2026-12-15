@@ -1,0 +1,4 @@
+{"task":"print(2**10)\nOutput only.","limit":5,"expected":"1024"}
+{"task":"CELL=61 RSX=63. Return RSX value only.","limit":3,"expected":"63"}
+{"task":"C: return a>b?a:b;\nAnswer max or min only.","limit":2,"expected":"max"}
+{"task":"OOM killer. CPU or RAM? One word.","limit":2,"expected":"RAM"}

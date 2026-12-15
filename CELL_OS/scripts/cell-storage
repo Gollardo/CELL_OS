@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Read PS3 storage metadata over SSH, keep a private copy, and model plans offline."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "storage"))
+from storage import PROFILE, canonical, digest, make_plan, parse
+
+
+def regular(path, limit):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(f"expected regular file: {path.name}")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"file too large: {path.name}")
+    return data
+
+
+def acquire(args):
+    command = ["/bin/sh", "-s"]
+    if args.ssh:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9@._:-]*", args.ssh):
+            raise ValueError("invalid SSH destination")
+        command = ["ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=10"]
+        if args.identity:
+            command += ["-oIdentitiesOnly=yes", "-i", str(args.identity.expanduser())]
+        command += [args.ssh, "sudo -n /bin/sh -s"]
+    elif args.identity:
+        raise ValueError("--identity requires --ssh")
+    collector = (HERE / "storage" / "collect.sh").read_bytes()
+    result = subprocess.run(command, input=collector, stdout=subprocess.PIPE, check=True, timeout=90)
+    snap, raw = parse(result.stdout)
+    metadata = b"".join(line for line in result.stdout.splitlines(keepends=True)
+                        if not line.startswith(b"LABEL "))
+    return snap, metadata, raw
+
+
+def bundle(path):
+    manifest = json.loads(regular(path / "manifest.json", 2048))
+    if not isinstance(manifest, dict) or set(manifest) != {"capture.txt", "disklabel.bin"}:
+        raise ValueError("invalid backup manifest")
+    meta = regular(path / "capture.txt", 65536)
+    raw = regular(path / "disklabel.bin", 4096)
+    if manifest != {"capture.txt": digest(meta), "disklabel.bin": digest(raw)}:
+        raise ValueError("backup digest mismatch")
+    if not meta.endswith(b"END\n") or b"LABEL " in meta:
+        raise ValueError("invalid backed-up capture")
+    return parse(meta[:-4] + b"LABEL " + raw.hex().encode() + b"\nEND\n")[0]
+
+
+def save(args):
+    tree = Path("/proc/device-tree/model")
+    if tree.is_file() and tree.read_bytes().rstrip(b"\0") == b"SonyPS3":
+        raise ValueError("run backup on the receiving computer using --ssh")
+    path = args.directory
+    if path.exists() or path.is_symlink():
+        raise ValueError("backup destination already exists")
+    snap, meta, raw = acquire(args)
+    if raw is None or snap["slots"] is None:
+        raise ValueError("missing or unrecognized PS3 disklabel; inspect for details")
+    if acquire(args) != (snap, meta, raw):
+        raise ValueError("capture changed between reads; backup cancelled")
+    data = {"capture.txt": meta, "disklabel.bin": raw}
+    hashes = {name: digest(value) for name, value in data.items()}
+    with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+        stage = Path(temp) / "bundle"
+        stage.mkdir(mode=0o700)
+        for name, value in {**data, "manifest.json": canonical(hashes) + b"\n"}.items():
+            with (stage / name).open("xb") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(value)
+                stream.flush()
+                os.fsync(stream.fileno())
+        if bundle(stage) != snap:
+            raise ValueError("backup read-back mismatch")
+        if path.exists() or path.is_symlink():
+            raise ValueError("backup destination already exists")
+        stage.rename(path)
+    return {"directory": str(path), "verified_reads": 2, "disklabel_bytes": len(raw)}
+
+
+def cli():
+    p = argparse.ArgumentParser(description=__doc__)
+    subs = p.add_subparsers(dest="action", required=True)
+    inspect = subs.add_parser("inspect", help="read live metadata, or inspect a verified backup")
+    backup = subs.add_parser("backup", help="read twice and save to a new directory off-console")
+    for cmd in (inspect, backup):
+        cmd.add_argument("--ssh", metavar="USER@HOST")
+        cmd.add_argument("--identity", type=Path)
+    inspect.add_argument("--snapshot", type=Path)
+    backup.add_argument("directory", type=Path)
+    plan = subs.add_parser("plan", help="model a layout from a saved copy")
+    plan.add_argument("--mode", choices=["usb", "dual-boot", "linux-dedicated"], required=True)
+    plan.add_argument("--profile", help="owner-declared model/board/flash/CFW, supported: " + PROFILE)
+    plan.add_argument("--size-mib", type=int, default=1065, help="desired dual-boot size or dedicated minimum")
+    plan.add_argument("--reserved", nargs=2, type=int, metavar=("START", "COUNT"),
+                      help="hypothetical independently reserved extent, sectors, simulation only")
+    validate = subs.add_parser("validate", help="recompute a saved plan against its verified backup")
+    validate.add_argument("plan", type=Path)
+    for cmd in (plan, validate):
+        cmd.add_argument("--snapshot", type=Path, required=True)
+    args = p.parse_args()
+    if args.action == "backup":
+        result = save(args)
+    elif args.action == "inspect":
+        if args.snapshot and (args.ssh or args.identity):
+            p.error("--snapshot and live SSH options are mutually exclusive")
+        result = bundle(args.snapshot) if args.snapshot else acquire(args)[0]
+    else:
+        snap = bundle(args.snapshot)
+        if args.action == "plan":
+            result = make_plan(snap, args.mode, args.profile, args.size_mib, args.reserved)
+        else:
+            supplied = json.loads(regular(args.plan, 65536))
+            if not isinstance(supplied, dict) or not isinstance(supplied.get("inputs"), dict):
+                raise ValueError("invalid plan document")
+            inputs = supplied["inputs"]
+            if set(inputs) != {"mode", "profile", "size_mib", "reserved"}:
+                raise ValueError("invalid planner inputs")
+            result = make_plan(snap, **inputs)
+            if canonical(result) != canonical(supplied):
+                raise ValueError("plan differs from recomputed snapshot and policy")
+            result = {k: result[k] for k in ("status", "issues", "stage01_install") if k in result}
+            result["verified"] = True
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 2 if result.get("status") == "blocked" else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(cli())
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+        sys.exit(f"cell-storage: {exc}")

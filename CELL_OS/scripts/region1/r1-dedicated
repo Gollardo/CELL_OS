@@ -1,0 +1,162 @@
+# Sourced by the dedicated PID 1 after firmware and geometry checks, before USB discovery.
+disk=/dev/cellr1
+
+# BusyBox 1.38 reads the wrong half of the 64-bit buffer for BLKROGET
+# on ppc64 BE. Use the same explicit util-linux binary for every transition.
+# sysfs disk/ro alone does not include the per-bdev flag set by BLKROSET.
+require_ro_state() {
+    actual_ro=$(/bin/r1-blockdev --getro "$disk") || fail 'BLKROGET failed on Region 1'
+    [ "$actual_ro" = "$1" ] || fail "Region 1 BLKROGET expected $1, got [$actual_ro]"
+}
+
+lock_region() {
+    /bin/r1-blockdev --setro "$disk" || fail 'BLKROSET(1) failed on Region 1'
+    require_ro_state 1
+}
+
+verify_bound() {
+    hash=$(sha256sum SHA256SUMS) || fail 'cannot read USB manifest'
+    hash=${hash%% *}
+    [ "$hash" = "$pinned_kit" ] || fail 'wrong installation kit'
+    verify_member metadata.sha256 && sha256sum -c metadata.sha256 || fail 'invalid USB witnesses'
+    witness || fail 'protected HDD metadata or VFLASH mismatch'
+    /bin/r1-full samples "$whole" || fail 'read-through failed'
+}
+
+verify_ext4() {
+    [ "$(/bin/blkid -p -s TYPE -o value "$disk")" = ext4 ] &&
+        [ "$(/bin/blkid -p -s UUID -o value "$disk")" = 2a241dd4-df42-4fc7-9daf-f0961f422996 ] &&
+        [ "$(/bin/blkid -p -s LABEL -o value "$disk")" = CELLR1ROOT ] || fail 'unexpected Debian filesystem'
+}
+
+verify_expanded() {
+    require_ro_state 1
+    verify_bound
+    /bin/r1-full ready "$hash" || fail 'no verified expanded Debian'
+    verify_ext4
+}
+
+read_only_check() {
+    require_ro_state 1
+    verify_bound
+    /bin/r1-io guards "$whole" || fail 'old 4 GiB boundary mismatch'
+    /bin/r1-full small "$hash" || fail 'expected intact initial Debian'
+    verify_ext4
+    e2fsck -fn -E nodiscard "$disk" || fail 'initial ext4 needs attention'
+}
+
+snapshot_hash() {
+    [ -f ../R1SAVE.BIN ] && [ "$(stat -c %s ../R1SAVE.BIN)" = 1073741824 ] || fail 'snapshot missing or short'
+    snapshot=$(sha256sum ../R1SAVE.BIN) || fail 'cannot hash snapshot'
+    snapshot=${snapshot%% *}
+}
+
+save_root() {
+    if [ ! -e ../R1SAVE.BIN ]; then
+        echo 'Saving 1 GiB of installed Debian to USB. HDD remains read only.'
+        cd /
+        umount "$kit" || fail 'cannot detach USB'
+        mount -t vfat -o rw,nosuid,nodev,noexec "$kit_node" "$kit" || fail 'USB not writable'
+        cd "$kit/CELLR1"
+        /bin/r1-full save "$hash" || { sync; fail 'snapshot failed, HDD unchanged'; }
+        cd /
+        sync
+        umount "$kit" || fail 'snapshot unmount failed'
+        mount -t vfat -o ro,nosuid,nodev,noexec "$kit_node" "$kit" || fail 'cannot reread USB'
+        cd "$kit/CELLR1"
+    fi
+    snapshot_hash
+    echo "USB snapshot SHA-256: $snapshot"
+    verify_bound
+    /bin/r1-io guards "$whole" || fail 'old boundary changed'
+}
+
+unlock() {
+    require_ro_state 1
+    /bin/r1-blockdev --setrw "$disk" || fail 'BLKROSET(0) failed on Region 1'
+    require_ro_state 0
+}
+
+lock_again() {
+    sync
+    /bin/r1-blockdev --flushbufs "$disk" || fail 'BLKFLSBUF failed on Region 1'
+    lock_region
+}
+
+grow_root() {
+    save_root
+    unlock
+    echo 'Comparing the saved copy byte for byte before the first HDD write.'
+    /bin/r1-full begin "$hash" "$snapshot" || fail 'migration not started cleanly'
+    echo 'GROW started. Leave power and USB connected until verification finishes.'
+    e2fsck -fp -E nodiscard "$disk" || fail 'pre-resize check failed'
+    resize2fs -p "$disk" 77552979 || fail 'resize failed'
+    tune2fs -m 1 "$disk" || fail 'reserved block adjustment failed'
+    lock_again
+    verify_ext4
+    e2fsck -fn -E nodiscard "$disk" || fail 'expanded ext4 failed verification'
+    verify_bound
+    unlock
+    /bin/r1-full commit "$hash" "$snapshot" || fail 'commit failed'
+    lock_again
+    /bin/r1-full ready "$hash" || fail 'new marker not verified'
+    verify_bound
+    echo 'GROW verified. One Debian root. Keep GameOS disabled.'
+}
+
+undo_pending() {
+    verify_bound
+    snapshot_hash
+    unlock
+    /bin/r1-full undo "$hash" "$snapshot" || fail 'cannot recover pending migration'
+    lock_again
+    read_only_check
+    echo 'Initial Debian recovered. GameOS was NOT restored.'
+    exit 0
+}
+
+dedicated_console() {
+    checked=no
+    while :; do
+        echo 'CELL Dedicated - never start GameOS'
+        echo 'CHECK  Inspect initial Debian (read only)    GROW  Expand after CHECK'
+        echo 'VERIFY Check expanded Debian (read only)     1     Boot expanded Debian'
+        echo '0      Power off'
+        IFS= read -r choice || fail 'cancelled'
+        case "$choice" in
+            0|OFF) exit 0;;
+            CHECK)
+                read_only_check
+                checked=yes
+                echo 'CHECK verified. HDD remains read only.'
+                ;;
+            GROW)
+                if [ "$checked" != yes ]; then echo 'Run CHECK first.'; continue; fi
+                checked=no
+                echo 'Permanently reuse all Region 1 for Debian. GameOS data will be lost.'
+                echo 'Type YES to save Debian to USB and expand, or 0 to power off.'
+                IFS= read -r answer || fail 'cancelled'
+                case "$answer" in YES) grow_root;; 0|OFF) exit 0;; *) echo 'Cancelled.';; esac
+                ;;
+            UNDO)
+                echo 'Only for a failed migration. Replace Linux with its 1 GiB snapshot? Type UNDO again.'
+                IFS= read -r answer || fail 'cancelled'
+                [ "$answer" = UNDO ] || continue
+                undo_pending
+                ;;
+            VERIFY)
+                checked=no
+                verify_expanded
+                e2fsck -fn -E nodiscard "$disk" || fail 'expanded ext4 needs attention'
+                echo 'VERIFY passed. HDD remains read only.'
+                ;;
+            1)
+                verify_expanded
+                unlock
+                mode=root
+                return 0
+                ;;
+            *) echo 'No selection.';;
+        esac
+    done
+}

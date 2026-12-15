@@ -1,0 +1,124 @@
+Subject: [PATCH] ps3disk: bound experimental region 1 requests at the LV1 boundary
+SPDX-License-Identifier: GPL-2.0-only
+
+--- a/drivers/block/ps3disk.c
++++ b/drivers/block/ps3disk.c
+@@ -32,6 +32,7 @@
+ 	struct gendisk *disk;
+ 	unsigned int index;
+ 	bool writable;
++	bool window;
+ };
+ 
+ struct ps3disk_private {
+@@ -85,6 +86,36 @@
+ module_param(otheros_rw, bool, 0444);
+ MODULE_PARM_DESC(otheros_rw, "Allow writes to verified OtherOS++ region 3");
+ 
++/* A region-relative view measured in the verified 512-byte LV1 blocks. */
++#define CELL_R1_SECTORS (1ULL << 23)
++static bool region1_window;
++module_param(region1_window, bool, 0444);
++MODULE_PARM_DESC(region1_window, "Expose only the backed-up first 4 GiB of confirmed region 1 for writes");
++
++static bool ps3disk_confirmed_window(struct ps3_storage_device *dev, u64 capacity)
++{
++	static const u64 starts[] = { 0, 524304, 620948152 };
++	static const u64 sizes[] = { 625142448, 620423840, 4194296 };
++	unsigned int i;
++
++	if (!region1_window || otheros_rw || dev->blk_size != 512 ||
++	    capacity != sizes[0] || dev->num_regions != ARRAY_SIZE(sizes) ||
++	    dev->accessible_regions != 7)
++		return false;
++	for (i = 0; i < ARRAY_SIZE(sizes); i++)
++		if (dev->regions[i].id != i || dev->regions[i].start != starts[i] ||
++		    dev->regions[i].size != sizes[i])
++			return false;
++	return true;
++}
++
++static bool ps3disk_window_io(unsigned int op, unsigned int id, u64 start, u64 count)
++{
++	if (id != 1 || (op != REQ_OP_READ && op != REQ_OP_WRITE))
++		return false;
++	return count && start < CELL_R1_SECTORS && count <= CELL_R1_SECTORS - start;
++}
++
+ static ssize_t region_map_show(struct device *device,
+ 			       struct device_attribute *attr, char *buf)
+ {
+@@ -211,6 +242,14 @@
+ 	dev_dbg(&dev->sbd.core, "%s:%u: %s %llu sectors starting at %llu\n",
+ 		__func__, __LINE__, op, sectors, start_sector);
+ 
++	/* Final check on exactly the ID/LBAs passed to LV1, even after BLKROSET. */
++	if (region->window &&
++	    (priv->blocking_factor != 1 || blk_rq_bytes(req) % 512 ||
++	     blk_rq_bytes(req) > BOUNCE_SIZE ||
++	     !ps3disk_window_io(req_op(req), region_id, start_sector, sectors)))
++		return BLK_STS_IOERR;
++	if (write && region1_window && !region->window)
++		return BLK_STS_IOERR;
+ 	if (write) {
+ 		/* Enforce the policy even if userspace clears the disk RO flag. */
+ 		if (!region->writable)
+@@ -500,7 +539,7 @@
+ 	struct ps3disk_private *priv;
+ 	int error;
+ 	unsigned int devidx, i;
+-	bool verified;
++	bool identified, verified, window;
+ 	struct queue_limits lim = {
+ 		.logical_block_size	= dev->blk_size,
+ 		.max_hw_sectors		= BOUNCE_SIZE >> 9,
+@@ -555,7 +594,9 @@
+ 	if (error)
+ 		goto fail_free_bounce;
+ 
+-	verified = !ps3disk_identify(dev) &&
++	identified = !ps3disk_identify(dev);
++	window = identified && ps3disk_confirmed_window(dev, priv->raw_capacity);
++	verified = identified && !region1_window &&
+ 		ps3disk_confirmed_otheros(dev, priv->raw_capacity);
+ 
+ 	error = blk_mq_alloc_sq_tag_set(&priv->tag_set, &ps3disk_mq_ops, 1, 0);
+@@ -568,7 +609,8 @@
+ 
+ 		r->dev = dev;
+ 		r->index = i;
+-		r->writable = verified && i == 3;
++		r->window = window && i == 1;
++		r->writable = r->window || (verified && i == 3);
+ 		if (!r->writable)
+ 			limits.features &= ~BLK_FEAT_WRITE_CACHE;
+ 		gendisk = blk_mq_alloc_disk(&priv->tag_set, &limits, r);
+@@ -582,9 +624,15 @@
+ 		gendisk->minors = PS3DISK_MINORS;
+ 		gendisk->fops = &ps3disk_fops;
+ 		gendisk->private_data = r;
+-		snprintf(gendisk->disk_name, sizeof(gendisk->disk_name),
+-			 PS3DISK_NAME, 'a' + devidx + i);
+-		set_capacity(gendisk, dev->regions[i].size);
++		if (r->window) {
++			strscpy(gendisk->disk_name, "cellr1", sizeof(gendisk->disk_name));
++			gendisk->flags |= GENHD_FL_NO_PART;
++			set_capacity(gendisk, CELL_R1_SECTORS);
++		} else {
++			snprintf(gendisk->disk_name, sizeof(gendisk->disk_name),
++				 PS3DISK_NAME, 'a' + devidx + i);
++			set_capacity(gendisk, dev->regions[i].size);
++		}
+ 		set_disk_ro(gendisk, !r->writable);
+ 		error = device_add_disk(&dev->sbd.core, gendisk, ps3disk_groups);
+ 		if (error) {
+@@ -624,7 +672,8 @@
+ 	mutex_lock(&ps3disk_mask_mutex);
+ 	bitmap_clear(&ps3disk_mask, priv->first_disk, dev->num_regions);
+ 	mutex_unlock(&ps3disk_mask_mutex);
+-	if (dev->num_regions > 3 && priv->regions[3].writable)
++	if ((dev->num_regions > 3 && priv->regions[3].writable) ||
++	    (dev->num_regions > 1 && priv->regions[1].window))
+ 		ps3disk_sync_cache(dev);
+ 	ps3stor_teardown(dev);
+ 	kfree(dev->bounce_buf);

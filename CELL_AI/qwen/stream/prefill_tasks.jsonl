@@ -1,0 +1,5 @@
+{"task":"print(2**10)\nOutput only.","limit":1}
+{"task":"# x x x x x\nprint(2**10)\nOutput only.","limit":1}
+{"task":"# x x x x x x x x x x x x\nprint(2**10)\nOutput only.","limit":1}
+{"task":"# x x x x x x x x x x x x x x x x x x x x x x x x x x x\nprint(2**10)\nOutput only.","limit":1}
+{"task":"# x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x\nprint(2**10)\nOutput only.","limit":1}

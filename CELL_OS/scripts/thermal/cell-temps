@@ -1,0 +1,36 @@
+#!/bin/bash
+# Enable only on the tested HDD kernel, with or without the one-time trial flag.
+set -euo pipefail
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+die() { echo "$*" >&2; exit 1; }
+[[ $EUID = 0 ]] || die 'Run with sudo.'
+[[ $(uname -r) == 6.18.67-cell-ai-wifi && $(uname -m) == ppc64 ]] || die 'Unexpected kernel.'
+grep -qE '(^| )cell\.r1=hdd( |$)' /proc/cmdline || die 'Expected an HDD boot.'
+[[ $(findmnt -no SOURCE /) = /dev/cellr1 ]] || die 'Unexpected root filesystem.'
+[[ $(zcat /proc/config.gz | sha256sum | cut -d' ' -f1) = e04aeda0ee9260c0d0e72d4e5cd8245139cefd16ec94f4439cf2080d043a6e01 ]] || die 'Unexpected kernel config.'
+gate=/sys/module/ps3_sys_manager/parameters/temperature
+[[ -w $gate ]] || die 'Missing temperature parameter.'
+shopt -s nullglob
+devices=()
+for f in /sys/class/hwmon/hwmon*/name; do
+    [[ $(<"$f") != ps3sm ]] || devices+=("${f%/name}")
+done
+[[ ${#devices[@]} == 1 ]] || die 'Expected a single ps3sm device.'
+d=${devices[0]}
+[[ $(<"$d/temp1_label") = CELL && $(<"$d/temp2_label") = RSX ]] || die 'Unknown sensor labels.'
+if [[ ${1:-} = off ]]; then
+    echo N > "$gate"
+    echo 'Temperature polling off.'
+    exit 0
+fi
+[[ $# = 0 ]] || die 'Usage: cell-temps [off]'
+# The switch is volatile. Fail closed on a partial test or connection loss.
+trap 'echo N > "$gate"' EXIT
+echo Y > "$gate"
+for i in 1 2; do
+    value=$(cat "$d/temp${i}_input") || die 'Sensor read failed. Stop here and inspect the kernel log.'
+    [[ $value =~ ^[0-9]+$ && $value -ge 1000 && $value -lt 128000 ]] || die 'Invalid temperature.'
+    printf '%s  %d.%03d C\n' "$(<"$d/temp${i}_label")" "$((value/1000))" "$((value%1000))"
+done
+trap - EXIT
+echo 'Temperature polling enabled for this boot. Run cellmon.'

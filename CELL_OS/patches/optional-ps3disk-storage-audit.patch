@@ -1,0 +1,49 @@
+Subject: [PATCH] ps3disk: report repository device identity and region visibility
+SPDX-License-Identifier: GPL-2.0-only
+
+Optional diagnostic build, applied after the CELL 0001 patch.
+
+--- a/drivers/block/ps3disk.c
++++ b/drivers/block/ps3disk.c
+@@ -100,6 +100,40 @@
+ static DEVICE_ATTR_RO(region_map);
+ 
++/* Values already obtained at probe; reading these files never submits I/O. */
++static ssize_t region_device_show(struct device *device,
++				  struct device_attribute *attr, char *buf)
++{
++	struct ps3disk_region *r = dev_to_disk(device)->private_data;
++	struct ps3_storage_device *dev = r->dev;
++	struct ps3disk_private *priv = ps3_system_bus_get_drvdata(&dev->sbd);
++
++	return sysfs_emit(buf, "%llu %llu %llu %llu %u\n", dev->sbd.bus_id,
++			  dev->sbd.dev_id, dev->blk_size, priv->raw_capacity,
++			  dev->num_regions);
++}
++static DEVICE_ATTR_RO(region_device);
++
++static ssize_t region_catalog_show(struct device *device,
++				   struct device_attribute *attr, char *buf)
++{
++	struct ps3disk_region *r = dev_to_disk(device)->private_data;
++	struct ps3_storage_device *dev = r->dev;
++	unsigned int i;
++	ssize_t used = 0;
++
++	for (i = 0; i < dev->num_regions; i++) {
++		const struct ps3_storage_region *entry = &dev->regions[i];
++
++		used += sysfs_emit_at(buf, used, "%u %u %llu %llu %u\n",
++				      i, entry->id, entry->start, entry->size,
++				      !!test_bit(i, &dev->accessible_regions));
++	}
++	return used;
++}
++static DEVICE_ATTR_RO(region_catalog);
++
+ static struct attribute *ps3disk_attrs[] = {
+-	&dev_attr_region_map.attr, NULL
++	&dev_attr_region_map.attr, &dev_attr_region_device.attr,
++	&dev_attr_region_catalog.attr, NULL
+ };
+ ATTRIBUTE_GROUPS(ps3disk);

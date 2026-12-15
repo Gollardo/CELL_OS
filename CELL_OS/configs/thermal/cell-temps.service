@@ -1,0 +1,17 @@
+[Unit]
+Description=Enable CELL and RSX temperature readings
+After=local-fs.target systemd-modules-load.service
+ConditionKernelCommandLine=cell.r1=hdd
+ConditionPathExists=/sys/module/ps3_sys_manager/parameters/temperature
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cell-temps
+ExecStop=/usr/local/sbin/cell-temps off
+RemainAfterExit=yes
+TimeoutStartSec=15
+TimeoutStopSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

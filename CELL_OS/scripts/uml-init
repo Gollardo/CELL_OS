@@ -1,0 +1,22 @@
+#!/.cell-tools/busybox sh
+BB=/.cell-tools/busybox
+finish() { $BB sync; $BB poweroff -f; }
+trap finish EXIT
+set -ex
+ulimit -c 0
+$BB mount -t proc proc /proc
+$BB mount -t sysfs sysfs /sys
+$BB mount -t devtmpfs devtmpfs /dev || $BB test -c /dev/null
+$BB mkdir -p /dev/pts /run
+$BB mount -t devpts devpts /dev/pts
+$BB mount -t tmpfs tmpfs /run
+$BB insmod /.cell-tools/binfmt_misc.ko
+$BB mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+$BB printf '%s' ':cellppc64:M::\x7fELF\x02\x02\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x15:\xff\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xfe\xff\xff:/.cell-tools/qemu-ppc64:F' > /proc/sys/fs/binfmt_misc/register
+export QEMU_CPU=970 DEBIAN_FRONTEND=noninteractive SYSTEMD_OFFLINE=1 LC_ALL=C
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# Debian Ports publishes Architecture: all in the ppc64 Packages index.
+export ARCH_ALL_SUPPORTED=0 DEBOOTSTRAP_DIR=/debootstrap
+/bin/sh /debootstrap/debootstrap --second-stage
+/usr/bin/dpkg --audit
+$BB touch /.cell-tools/second-stage.ok

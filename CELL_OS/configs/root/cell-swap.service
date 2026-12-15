@@ -1,0 +1,9 @@
+[Unit]
+Description=Enable PS3 video RAM and compressed RAM swap
+After=systemd-udev-trigger.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cell-swap
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

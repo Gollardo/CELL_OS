@@ -1,0 +1,20 @@
+# The builder supplies exactly one role. An argument cannot turn a boot into an install.
+set -f
+selection=
+full=
+window=
+other=
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        cell.r1=*) selection="$selection$arg";;
+        ps3disk.region1_full=*) full="$full$arg";;
+        ps3disk.region1_window=*) window="$window$arg";;
+        ps3disk.otheros_rw=*) other="$other$arg";;
+    esac
+done
+set +f
+[ "$selection" = "cell.r1=$role" ] && [ "$full" = ps3disk.region1_full=1 ] &&
+    [ "$window" = ps3disk.region1_window=0 ] && [ "$other" = ps3disk.otheros_rw=0 ] ||
+    fail 'unexpected HDD boot arguments'
+mode=dedicated
+echo "CELL Region 1 / $role"
