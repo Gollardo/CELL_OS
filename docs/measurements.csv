@@ -1,0 +1,10 @@
+series,model,variant,observations,input_tokens,decode_intervals,decode_tokens_per_s,first_token_s,total_s,total_scope
+A05-11B,TinyStories-15M,fp32-ppe,5,5,63,6.435,1.200,10.989,launch_to_last
+A05-11B,TinyStories-15M,fp32-ppe-altivec,5,5,63,33.265,0.578,2.472,launch_to_last
+A05-11B,TinyStories-15M,fp32-ppe-spu6-double-buffer,5,5,63,44.495,0.593,2.009,launch_to_last
+A05-11B,TinyStories-15M,fp32-ppe-spu6-balanced,5,5,63,45.827,0.587,1.965,launch_to_last
+Q00-01,Qwen2.5-Coder-0.5B-Instruct,bf16-ppe,3,18,4,0.04998,,153.55,compute_to_eos
+Q00-01,Qwen2.5-Coder-0.5B-Instruct,bf16-ppe-altivec,3,18,4,0.05954,,97.18,compute_to_eos
+Q00-01,Qwen2.5-Coder-0.5B-Instruct,bf16-ppe-spu6-output,3,18,4,0.06076,,96.87,compute_to_eos
+Q06-01,Qwen2.5-Coder-0.5B-Instruct,bf16-ppe-spu6-vector-unpack,3,18,4,0.07072,,82.59,compute_to_eos
+Q07-14,Qwen2.5-Coder-0.5B-Instruct,int4-ppe-spu6-xdr-vram,2,18,4,0.59825,,9.125,compute_to_eos

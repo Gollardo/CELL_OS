@@ -1,18 +1,43 @@
-# CELL · Debian и локальный инференс на PlayStation 3
+# CELL · Debian and language models on PlayStation 3
 
-Исследовательский снимок от 15 декабря 2026 года. Разработка приостановлена. Два самостоятельных дерева исходников сохранены на одном уровне. Отдельная история лаборатории хранится у владельца.
+[Русский README](README.ru.md) · **[Read the article in English](docs/CELL.en.md)** · **[Статья на русском](docs/CELL.md)**
 
-| Каталог | Содержание |
+I built Debian for a PS3 Slim, moved the entire boot process off USB and used six of Cell’s SPUs to run two language models. The question was whether the extra computation would pay for moving data in and out of each SPU’s local store.
+
+On TinyStories, it did. With both PPE hardware threads and AltiVec already in use, offloading the output layer to six SPUs raised generation speed from **33.265 to 45.827 tokens/s**. The same 64 tokens came back **37.8% faster** during generation.
+
+> [!WARNING]
+> The internal drive experiment **replaced the GameOS user volume** on one PS3 Slim. Region sizes and write checks are specific to that drive. Media and installation scripts can destroy data. This repository contains research source code. It does not ship an installer or a bootable image.
+
+## Results on one console
+
+PS3 Slim CECH-2508B · Evilnat 4.93 CEX · Petitboot · Debian Ports ppc64 big-endian · Linux 6.18.67
+
+| Test | Result |
 |---|---|
-| CELL_OS | Скрипты сборки Debian Ports ppc64 big-endian ELFv1, Linux 6.18.67, поправки QEMU, конфигурации, утилиты и тесты |
-| CELL_AI | Конвертеры весов, TinyStories, Qwen2.5-Coder, инструменты PPE, ассемблерные программы SPU, эксперименты и тесты |
+| Cold boot | Entered Petitboot using the power button. The kernel, initramfs and root file system loaded from the internal drive with USB and Ethernet disconnected. |
+| Storage | 288 GiB free on ext4 in Region 1. LV1 region boundaries and permissions stayed intact. |
+| Compute and memory | Two PPE threads, six SPUs, about 209 MiB RAM visible to Linux and 245 MiB of RSX video memory available as swap. Cell performed all inference. |
+| TinyStories 15M, FP32 | 6.435 → 45.827 tokens/s (**7.12×**). A complete run including startup and loading fell from 10.989 to 1.965 s. |
+| Qwen2.5-Coder-0.5B-Instruct | 0.04998 → 0.59825 tokens/s (**11.97×**) across changes to weight precision, memory placement and compute kernels. The PS3 computed `1024` in 9.125 s with an open session. |
 
-На одной PS3 Slim удалось загрузить Debian с HDD через Petitboot, использовать Jupiter и шесть SPU. В контрольной серии TinyStories 15M FP32 достигла 45,827 токена/с. На Qwen2.5-Coder-0.5B-Instruct INT4 два полных коротких ответа дали 0,59825 токена/с после первого токена. Передача весов и токенизация вынесены на клиент. Суммарная скорость нескольких ответов измеряется отдельно.
+Generation rates exclude the first token. The Qwen client on a Mac prepared and transferred the weights once per session (11–13 s), tokenized prompts and decoded replies. The tested build supported 64 input tokens including the template and 32 output tokens. Four simultaneous continuations reached 2.284 tokens/s **in aggregate** in a separate test.
 
-## Границы снимка
+[Measurements (CSV)](docs/measurements.csv) · [Boot and storage notes (RU)](docs/system.md) · [Inference and benchmark methods (RU)](docs/accelerator.md)
 
-Это исходные материалы для изучения. Выпуски, сырые измерения, образы, прошивки, отчёты, сетевые профили, аппаратные копии, ключи и модели в комплект не входят. Некоторые тесты требуют этих файлов или метаданных исходного Git. В сетевых примерах применены адрес из TEST-NET-1 и условный псевдоним cell-builder. Имя cell-ai.local задаётся самой системой.
+## Reading the source
 
-Начинайте с CELL_OS/AGENTS.md, configs/versions.env и scripts/verify.sh внутри CELL_OS. Для CELL_AI изучите scripts/upstream.sha256, scripts/convert.py, toolchain/binutils-spu.sh и qwen/stream/Dockerfile.local. Для PPE нужен powerpc64-linux-gnu-gcc, для SPU — GNU binutils с target spu. Не запускайте процедуры записи носителей, подключения или установки при изучении кода. Опциональные политики записи относятся к единственной исследованной конфигурации и способны уничтожить содержимое диска. Публикация исходников не подтверждает совместимость с другой консолью.
+| Area | Start here |
+|---|---|
+| [CELL_OS](CELL_OS/) | [Pinned versions](CELL_OS/configs/versions.env), [build stages](CELL_OS/scripts/build.sh), [kernel patches](CELL_OS/patches/) and [verification checks](CELL_OS/scripts/verify.sh) |
+| Boot and I/O | [ELFv1 vDSO fix](CELL_OS/patches/0003-powerpc-vdso-getrandom-elfv1.patch), [drive policy tests](CELL_OS/tests/check-region-policy.py) and [HDD boot tests](CELL_OS/tests/check-r1-hdd.py) |
+| [CELL_AI](CELL_AI/) | [Upstream hashes](CELL_AI/scripts/upstream.sha256), [model conversion](CELL_AI/scripts/convert.py), [PPE code](CELL_AI/src/) and [SPU tools](CELL_AI/toolchain/binutils-spu.sh) |
+| Qwen | [Streaming implementation](CELL_AI/qwen/stream/) and [cross-build environment](CELL_AI/qwen/stream/Dockerfile.local) |
 
-Условия для внешнего кода перечислены в THIRD_PARTY.md. Владелец не выбирал общую открытую лицензию для собственного кода.
+The source snapshot is from 15 December 2026. Development is paused. The tables summarize measurements on a single console. Some tests depend on lab files or earlier Git history that the snapshot omits. Firmware, disk images, SSH keys, network profiles, raw traces and model weights are excluded.
+
+The lab build expects a local `owner.pub`. [Root file system setup](CELL_OS/scripts/configure-root.sh) authorizes that key for the `cell` account and grants it passwordless sudo. Keep personalized images private. Review [the project notes](CELL_OS/AGENTS.md) before changing storage code. Nothing here requires running an installation script to read the results.
+
+## Licensing
+
+See [third-party code and notices](THIRD_PARTY.md). The [llama2.c MIT notice](CELL_AI/LICENSE.llama2.c) and the [GPL v2 text](LICENSES/GPL-2.0-only.txt) apply to their respective components. No single license has been granted for the remaining original work.
