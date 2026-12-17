@@ -21,7 +21,7 @@ sudo_mode=$(debugfs -R 'stat /usr/bin/sudo' rootfs.ext4 2>/dev/null | sed -n 's/
 [[ $sudo_mode = 04755 ]]
 chmod "$sudo_mode" tree/usr/bin/sudo
 mknod -m600 tree/dev/console c 5 1
-cmp /project/owner.pub tree/home/cell/.ssh/authorized_keys
+bash /project/scripts/ssh-access.sh verify "$tmp/tree"
 install /project/scripts/ppc-test-init tree/init
 install /project/scripts/ssh-loopback tree/ssh-loopback
 (cd tree && find . -print0 | cpio --null -o -H newc | gzip -1) > test.cpio.gz

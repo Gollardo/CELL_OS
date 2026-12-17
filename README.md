@@ -36,8 +36,20 @@ Generation rates exclude the first token. The Qwen client on a Mac prepared and 
 
 The source snapshot is from 15 December 2026. Development is paused. The tables summarize measurements on a single console. Some tests depend on lab files or earlier Git history that the snapshot omits. Firmware, disk images, SSH keys, network profiles, raw traces and model weights are excluded.
 
-The lab build expects a local `owner.pub`. [Root file system setup](CELL_OS/scripts/configure-root.sh) authorizes that key for the `cell` account and grants it passwordless sudo. Keep personalized images private. Review [the project notes](CELL_OS/AGENTS.md) before changing storage code. Nothing here requires running an installation script to read the results.
+Review [the project notes](CELL_OS/AGENTS.md) before changing storage code. Nothing here requires running an installation script to read the results.
+
+## SSH access for a local build
+
+The default build needs no SSH key. It leaves SSH disabled and sets no login password or passwordless sudo rule for `cell`. **To log in, configure access before building.**
+
+For a private lab image, copy only your OpenSSH **public** key to `CELL_OS/build/login.pub` (ignored by Git). Run the following command with a [prepared builder](CELL_OS/scripts/start-builder.sh) and a fresh work volume.
+
+```sh
+docker exec -e CELL_SSH_PUBLIC_KEY=/project/build/login.pub cell-ai-stage01 bash /project/scripts/build.sh
+```
+
+This [enables SSH](CELL_OS/scripts/ssh-access.sh) for `cell` with passwordless sudo. Use the same variable when verifying that image separately. Keep personalized images private and the private key on your client.
 
 ## Licensing
 
-See [third-party code and notices](THIRD_PARTY.md). The [llama2.c MIT notice](CELL_AI/LICENSE.llama2.c) and the [GPL v2 text](LICENSES/GPL-2.0-only.txt) apply to their respective components. No single license has been granted for the remaining original work.
+Original code and documentation are available under the [MIT License](LICENSE) unless otherwise indicated. Third-party code and files with their own license notices retain their respective terms. See [third-party notices](THIRD_PARTY.md), the [llama2.c MIT notice](CELL_AI/LICENSE.llama2.c) and [GPL v2](LICENSES/GPL-2.0-only.txt).

@@ -67,11 +67,9 @@ guest /usr/bin/sudo -V >"$tmp/sudo-version.txt"
 head -n1 "$tmp/sudo-version.txt"
 powerpc64-linux-gnu-gcc -O2 -mcpu=cell -mno-vsx -fno-builtin /project/scripts/cache-test.c -o "$root/.cell-tools/cache-test"
 guest /.cell-tools/cache-test
-cmp /project/owner.pub "$root/home/cell/.ssh/authorized_keys"
-ssh-keygen -lf "$root/home/cell/.ssh/authorized_keys"
+bash /project/scripts/ssh-access.sh verify "$root"
 [[ -z $(find "$root/etc/ssh" -name 'ssh_host_*key*' -print -quit) ]]
-[[ $(stat -c '%a' "$root/home/cell/.ssh/authorized_keys") = 600 ]]
-for service in ssh systemd-networkd systemd-resolved cell-swap; do
+for service in systemd-networkd systemd-resolved cell-swap; do
     systemctl --root="$root" is-enabled "$service.service"
 done
 test -x "$root/usr/local/sbin/install-otheros"

@@ -1,6 +1,6 @@
 # Third-party components
 
-The notices below cover the components they identify. The [GNU GPL version 2 text](LICENSES/GPL-2.0-only.txt) accompanies files marked `GPL-2.0-only`. It does not set a project-wide license. The original source snapshot is `da195ab` (15 December 2026).
+The [MIT License](LICENSE) covers original code and documentation unless otherwise indicated. Third-party components, patches to upstream projects and files carrying separate notices retain their applicable licenses. The [GNU GPL version 2 text](LICENSES/GPL-2.0-only.txt) accompanies files marked `GPL-2.0-only`. The original source snapshot is `da195ab` (15 December 2026).
 
 | Component | Source and scope |
 |---|---|
@@ -12,9 +12,9 @@ The notices below cover the components they identify. The [GNU GPL version 2 tex
 
 ## Внешние материалы
 
-[Текст GNU GPL версии 2](LICENSES/GPL-2.0-only.txt) приложен для компонентов с соответствующими условиями. Общая лицензия для всего репозитория не устанавливается.
+[Лицензия MIT](LICENSE) распространяется на авторский код и документацию, если явно не указано иное. Для сторонних компонентов, патчей к внешним проектам и файлов с отдельными уведомлениями сохраняются соответствующие условия. Для файлов с пометкой `GPL-2.0-only` приложен [текст GNU GPL версии 2](LICENSES/GPL-2.0-only.txt).
 
 * В основе частей CELL_AI лежит [llama2.c](https://github.com/karpathy/llama2.c/tree/350e04fe35433e6d2941dce5a1f53308f87058eb). Сохранены уведомление об авторстве и [MIT License](CELL_AI/LICENSE.llama2.c).
 * Для патчей ядра следует учитывать [правила Linux](https://www.kernel.org/doc/html/latest/process/license-rules.html), GPL-2.0-only и пометки отдельных файлов. Исходные модули Jupiter glevand отмечены GPL v2. Для фрагментов эмулятора применимы [правила QEMU](https://www.qemu.org/docs/master/about/license.html). Сохраните авторские уведомления и соответствующие исходники при дальнейшем распространении производных работ.
 * [TinyStories 15M](https://huggingface.co/karpathy/tinyllamas) и [Qwen2.5-Coder](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct) получаются отдельно. Снимок не поставляет веса.
-* Бинарные дистрибутивы, исходные деревья Linux, QEMU, binutils, ZeroTier, Petitboot и PS3-Debian, компоненты Sony и прошивки в этот набор не включены. Отсутствие общей лицензии не меняет условий для охраняемых сторонних частей.
+* Бинарные дистрибутивы, исходные деревья Linux, QEMU, binutils, ZeroTier, Petitboot и PS3-Debian, компоненты Sony и прошивки в этот набор не включены.

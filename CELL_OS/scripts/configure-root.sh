@@ -38,16 +38,8 @@ powerpc64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -mcpu=cell -mno-vsx -o "$root/
 if ! grep -q '^cell:' "$root/etc/passwd"; then
     useradd --prefix "$root" --no-log-init --create-home --shell /bin/bash --groups sudo,spu cell
 fi
-ssh-keygen -lf /project/owner.pub
-[[ $(wc -l < /project/owner.pub) = 1 ]]
-uid=$(awk -F: '$1=="cell" {print $3}' "$root/etc/passwd")
-gid=$(awk -F: '$1=="cell" {print $4}' "$root/etc/passwd")
-install -d -o "$uid" -g "$gid" -m700 "$root/home/cell/.ssh"
-install -o "$uid" -g "$gid" -m600 /project/owner.pub "$root/home/cell/.ssh/authorized_keys"
-echo 'cell ALL=(ALL:ALL) NOPASSWD: ALL' > "$root/etc/sudoers.d/cell"
-chmod 440 "$root/etc/sudoers.d/cell"
-SYSTEMCTL_SKIP_SYSV=1 systemctl --root="$root" enable systemd-networkd.service systemd-resolved.service ssh.service cell-swap.service
-systemctl --root="$root" disable ssh.socket || true
+bash /project/scripts/ssh-access.sh configure "$root"
+SYSTEMCTL_SKIP_SYSV=1 systemctl --root="$root" enable systemd-networkd.service systemd-resolved.service cell-swap.service
 ln -sfn /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
 rm -f "$root"/etc/ssh/ssh_host_* "$root/usr/sbin/policy-rc.d" "$root/var/lib/systemd/random-seed"
 truncate -s0 "$root/etc/machine-id"

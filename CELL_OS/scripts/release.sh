@@ -21,7 +21,6 @@ dpkg-query -W > builder-packages.tsv
     echo "emulator=$(/work/qemu-ppc64-cell --version | head -n1) (970 HID5 patch)"
     echo "qemu_sha256=$(sha256sum /work/qemu-ppc64-cell | cut -d' ' -f1)"
     echo "target_packages=$(wc -l <target-packages.tsv)"
-    echo "owner_key=$(ssh-keygen -lf /project/owner.pub | cut -d' ' -f2)"
     echo "ssh_test=qemu-system-ppc64 pSeries PPC970, Debian test kernel 7.3.5, private loopback"
     echo "build_revision=2"
     echo "hardware_boot=revision_1_reached_systemd_then_SIGILL;revision_2_pending"

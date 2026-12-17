@@ -7,7 +7,7 @@ run_step() {
     local name=$1 script=$2
     bash "/project/scripts/$script.sh" 2>&1 | tee "/work/logs/$name.log"
 }
-test -s /project/owner.pub
+bash /project/scripts/ssh-access.sh validate
 test ! -e /work/rootfs || { echo 'A build exists. Use a fresh project volume for a clean rebuild.' >&2; exit 1; }
 if [[ "${CELL_OFFLINE:-0}" = 1 ]]; then
     (cd sources && sha256sum -c ../configs/offline.sha256)

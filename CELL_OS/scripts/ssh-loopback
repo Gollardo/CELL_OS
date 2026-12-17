@@ -6,14 +6,21 @@ mount -t tmpfs tmpfs /var/log
 mkdir -p /run/sshd /run/cell-check
 ssh-keygen -q -t ed25519 -N '' -f /run/cell-check/host
 ssh-keygen -q -t ed25519 -N '' -f /run/cell-check/client
-# The test root lives in guest RAM. Exercise the normal authorized_keys path.
-cat /run/cell-check/client.pub >> /home/cell/.ssh/authorized_keys
+# Replace any configured key only in guest RAM. The image stays untouched.
+cat /run/cell-check/client.pub > /home/cell/.ssh/authorized_keys
 /usr/sbin/sshd -t -h /run/cell-check/host
 /usr/sbin/sshd -f /etc/ssh/sshd_config -h /run/cell-check/host -E /run/cell-check/sshd.log \
   -o ListenAddress=127.0.0.1 -o Port=2244 -o PidFile=/run/cell-check/sshd.pid
 if ! ssh -F /dev/null -p 2244 -i /run/cell-check/client -o BatchMode=yes \
     -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/run/cell-check/known_hosts \
-    cell@127.0.0.1 'set -e; test "$(id -un)" = cell; test "$(sudo -n id -u)" = 0; echo cell-login-and-sudo-ok'; then
+    cell@127.0.0.1 'set -e
+        test "$(id -un)" = cell
+        if test -f /etc/sudoers.d/cell; then
+            test "$(sudo -n id -u)" = 0
+        elif sudo -n true 2>/dev/null; then
+            exit 1
+        fi
+        echo cell-login-and-sudo-policy-ok'; then
     cat /run/cell-check/sshd.log
     exit 1
 fi
